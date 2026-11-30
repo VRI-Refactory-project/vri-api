@@ -3,7 +3,7 @@ from django.urls import path
 from apps.institutions.views import InstitutionUsageExportView
 
 from apps.administration import support_requests
-from . import admin_reports, admin_stats, views
+from . import admin_reports, admin_sessions, admin_stats, views
 
 urlpatterns = [
     path(
@@ -87,6 +87,16 @@ urlpatterns = [
         "admin/sessions/",
         views.AdminLiveSessionsView.as_view(),
         name="admin-live-sessions",
+    ),
+    path(
+        "admin/sessions/upcoming/",
+        admin_sessions.AdminUpcomingSessionListView.as_view(),
+        name="admin-sessions-upcoming",
+    ),
+    path(
+        "admin/sessions/past/",
+        admin_sessions.AdminPastSessionListView.as_view(),
+        name="admin-sessions-past",
     ),
     path(
         "admin/sessions-stats/",
