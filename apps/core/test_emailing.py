@@ -79,6 +79,20 @@ class BrandingTests(SimpleTestCase):
             html = branded_html("Hello,")
         self.assertIn('src="https://example.com/email-logo.png"', html)
         self.assertIn('alt="SignConnect"', html)
+        # Shown at half the image's size (323x64), so it is sharp on phone screens.
+        self.assertIn('width="161" height="32"', html)
+
+    def test_held_back_logo_still_reads_as_the_name_on_the_purple_bar(self):
+        """Email apps that block images show the alt text; it is styled like the text header."""
+        from django.test import override_settings
+
+        from .emailing import WHITE, branded_html
+
+        with override_settings(EMAIL_LOGO_URL="https://example.com/email-logo.png"):
+            html = branded_html("Hello,")
+        img = html[html.index("<img"):html.index(">", html.index("<img"))]
+        self.assertIn(f"color:{WHITE}", img)
+        self.assertIn("font-weight:700", img)
 
     def test_header_falls_back_to_the_name_without_a_logo_url(self):
         from django.test import override_settings

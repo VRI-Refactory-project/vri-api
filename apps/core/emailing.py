@@ -40,7 +40,7 @@ logger = logging.getLogger("apps.core.emailing")
 
 
 def _logo_url():
-    """Public https address of the white SignConnect wordmark (setting EMAIL_LOGO_URL).
+    """Public https address of the SignConnect logo for the email header (setting EMAIL_LOGO_URL).
 
     Email apps cannot show images that are not on the internet, so the file is served from the
     web app (vri-web/public/email-logo.png). When the setting is empty the header shows the
@@ -57,10 +57,15 @@ def _logo_url():
 def _header():
     url = _logo_url()
     if url:
+        # vri-web/public/email-logo.png is 323x64 (twice this size, for sharp phone screens) with the
+        # purple baked in, so it still looks right where dark mode recolours the header. The alt
+        # text is styled like the text header, so an email app that holds back images still shows
+        # a white "SignConnect" on the purple bar instead of a broken-image box.
         inner = (
-            f'<img src="{escape(url, quote=True)}" alt="SignConnect" width="190" height="32" '
-            'style="display:block;border:0;outline:none;text-decoration:none;height:auto;'
-            'max-width:190px;">'
+            f'<img src="{escape(url, quote=True)}" alt="SignConnect" width="161" height="32" '
+            'style="display:block;border:0;outline:none;text-decoration:none;height:32px;'
+            f"width:161px;max-width:161px;color:{WHITE};font-family:{FONT};font-size:20px;"
+            'font-weight:700;line-height:32px;">'
         )
     else:
         inner = "SignConnect"
