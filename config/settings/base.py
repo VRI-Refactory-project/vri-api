@@ -223,11 +223,22 @@ SESSION_RECONNECT_GRACE_WINDOW_SECONDS = env.int("SESSION_RECONNECT_GRACE_WINDOW
 # --- Real-time (V2-011): Django Channels ---
 # Redis lets every server process reach the same WebSocket groups. Without REDIS_URL (tests, CI)
 # an in-memory layer is used, which only works inside one process.
+# channels-redis waits for messages with a blocking Redis read of up to 5 seconds. redis-py 8 added a
+# default 5-second socket read timeout, so on a quiet socket the read timed out just as Redis would
+# have answered, and every WebSocket crashed after 5 seconds. Reads may take longer than that wait.
+CHANNEL_REDIS_SOCKET_TIMEOUT_SECONDS = 15
 if env("REDIS_URL", default=""):
     CHANNEL_LAYERS = {
         "default": {
             "BACKEND": "channels_redis.core.RedisChannelLayer",
-            "CONFIG": {"hosts": [env("REDIS_URL")]},
+            "CONFIG": {
+                "hosts": [
+                    {
+                        "address": env("REDIS_URL"),
+                        "socket_timeout": CHANNEL_REDIS_SOCKET_TIMEOUT_SECONDS,
+                    }
+                ]
+            },
         }
     }
 else:
