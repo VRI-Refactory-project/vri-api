@@ -1,0 +1,24 @@
+from django.urls import path
+
+from . import views
+
+urlpatterns = [
+    # Institution administrators
+    path("plans/", views.PlanListView.as_view(), name="billing-plans"),
+    path("subscription/", views.SubscriptionView.as_view(), name="billing-subscription"),
+    path("subscription/change/", views.ChangePlanView.as_view(), name="billing-subscription-change"),
+    path("subscription/cancel/", views.CancelSubscriptionView.as_view(), name="billing-subscription-cancel"),
+    path("subscription/resume/", views.ResumeSubscriptionView.as_view(), name="billing-subscription-resume"),
+    path("details/", views.BillingDetailsView.as_view(), name="billing-details"),
+    path("invoices/", views.InvoiceListView.as_view(), name="billing-invoices"),
+    path("invoices/<int:pk>/pdf/", views.InvoicePdfView.as_view(), name="billing-invoice-pdf"),
+    path("proforma/", views.ProformaPdfView.as_view(), name="billing-proforma"),
+    # SignConnect administrators
+    path("admin/plans/", views.AdminPlanListView.as_view(), name="billing-admin-plans"),
+    path("admin/plans/<int:pk>/", views.AdminPlanDetailView.as_view(), name="billing-admin-plan"),
+    path("admin/invoices/", views.AdminInvoiceListView.as_view(), name="billing-admin-invoices"),
+    path("admin/invoices/<int:pk>/mark-paid/", views.AdminMarkPaidView.as_view(), name="billing-admin-mark-paid"),
+    path("admin/invoices/<int:pk>/fdn/", views.AdminRecordFdnView.as_view(), name="billing-admin-fdn"),
+    path("admin/invoices/<int:pk>/cancel/", views.AdminCancelInvoiceView.as_view(), name="billing-admin-cancel"),
+    path("admin/company/", views.AdminCompanyDetailsView.as_view(), name="billing-admin-company"),
+]
