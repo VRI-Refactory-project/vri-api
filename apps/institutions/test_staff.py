@@ -140,7 +140,7 @@ class CreateStaffTests(StaffTestCase):
         self.assertIn("temporary password:", email.body.lower())
         self.assertIn("Log in: https://web.test/sign-in", email.body)
         self.assertIn(
-            '<a href="https://web.test/sign-in">Log in</a>',
+            '<a href="https://web.test/sign-in"',
             email.alternatives[0][0],
         )
         temporary_password = email.body.split("password:\n\n    ", 1)[1].split("\n", 1)[0]

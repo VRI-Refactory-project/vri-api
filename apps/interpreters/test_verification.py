@@ -460,7 +460,7 @@ class VerificationEmailTests(DecisionApiMixin, APITestCase):
         self.assertEqual(email.to, [self.profile.user.email])
         self.assertIn("approved", email.subject)
         self.assertIn("Log in: https://web.test/sign-in", email.body)
-        self.assertIn('<a href="https://web.test/sign-in">Log in</a>', email.alternatives[0][0])
+        self.assertIn('<a href="https://web.test/sign-in"', email.alternatives[0][0])
         self.assertNotIn("token", email.body.lower())
 
     def test_rejection_email_includes_the_reason(self):

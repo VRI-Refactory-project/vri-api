@@ -123,12 +123,18 @@ def notify_institution(profile, decision):
             f"{settings.WEB_APP_URL.rstrip('/')}/register/institution"
         )
     try:
-        html = branded_html(message)
+        # The HTML version shows a button instead of the link line.
         if approved:
             login_url = f"{frontend_url}/sign-in"
-            html = html.replace(
-                f"Log in: {login_url}",
-                f'<a href="{login_url}">Log in</a>',
+            html = branded_html(
+                message.replace(f"\nLog in: {login_url}", ""),
+                icon="approved",
+                button=("Sign in to SignConnect", login_url),
+            )
+        else:
+            apply_url = f"{settings.WEB_APP_URL.rstrip('/')}/register/institution"
+            html = branded_html(
+                message.replace(f"\n{apply_url}", ""), button=("Apply again", apply_url)
             )
         send_branded_email(
             subject,
