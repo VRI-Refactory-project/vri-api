@@ -175,7 +175,7 @@ WEB_PUSH_CONTACT = env("WEB_PUSH_CONTACT", default="")  # e.g. mailto:you@exampl
 # --- Interpreter requests (V2-022) ---
 # How long an interpreter has to answer an offer, and how long a request may wait before it fails.
 REQUEST_OFFER_EXPIRY_SECONDS = env.int("REQUEST_OFFER_EXPIRY_SECONDS", default=60)
-REQUEST_MAX_WAIT_SECONDS = env.int("REQUEST_MAX_WAIT_SECONDS", default=300)
+REQUEST_MAX_WAIT_SECONDS = env.int("REQUEST_MAX_WAIT_SECONDS", default=120)
 # Emergency requests (V2-024): a shorter wait, quicker re-offers, and a cap per person per hour.
 EMERGENCY_MAX_WAIT_SECONDS = env.int("EMERGENCY_MAX_WAIT_SECONDS", default=120)
 EMERGENCY_OFFER_EXPIRY_SECONDS = env.int("EMERGENCY_OFFER_EXPIRY_SECONDS", default=30)
@@ -212,22 +212,37 @@ CALL_CONNECT_TIMEOUT_SECONDS = env.int("CALL_CONNECT_TIMEOUT_SECONDS", default=6
 CALL_WAIT_TIMEOUT_SECONDS = env.int("CALL_WAIT_TIMEOUT_SECONDS", default=300)
 # The admin's live monitor marks a connected call running longer than this as needing attention (V2-047).
 # 90 is a placeholder until the team confirms the number.
-UNUSUAL_DURATION_THRESHOLD_MINUTES = env.int("UNUSUAL_DURATION_THRESHOLD_MINUTES", default=90)
+UNUSUAL_DURATION_THRESHOLD_MINUTES = env.int(
+    "UNUSUAL_DURATION_THRESHOLD_MINUTES", default=90
+)
 # A booked session can be cancelled or moved by the person who booked it only while it starts more
 # than this many hours from now (V2-051). 24 is a placeholder until Clarification C-04 is decided;
 # 0 means changes are allowed right up to the start.
 BOOKING_CHANGE_NOTICE_HOURS = env.int("BOOKING_CHANGE_NOTICE_HOURS", default=24)
 # After someone leaves a call, they have this long to come back before the session is settled (V2-033).
-SESSION_RECONNECT_GRACE_WINDOW_SECONDS = env.int("SESSION_RECONNECT_GRACE_WINDOW_SECONDS", default=300)
+SESSION_RECONNECT_GRACE_WINDOW_SECONDS = env.int(
+    "SESSION_RECONNECT_GRACE_WINDOW_SECONDS", default=300
+)
 
 # --- Real-time (V2-011): Django Channels ---
 # Redis lets every server process reach the same WebSocket groups. Without REDIS_URL (tests, CI)
 # an in-memory layer is used, which only works inside one process.
+# channels-redis waits for messages with a blocking Redis read of up to 5 seconds. redis-py 8 added a
+# default 5-second socket read timeout, so on a quiet socket the read timed out just as Redis would
+# have answered, and every WebSocket crashed after 5 seconds. Reads may take longer than that wait.
+CHANNEL_REDIS_SOCKET_TIMEOUT_SECONDS = 15
 if env("REDIS_URL", default=""):
     CHANNEL_LAYERS = {
         "default": {
             "BACKEND": "channels_redis.core.RedisChannelLayer",
-            "CONFIG": {"hosts": [env("REDIS_URL")]},
+            "CONFIG": {
+                "hosts": [
+                    {
+                        "address": env("REDIS_URL"),
+                        "socket_timeout": CHANNEL_REDIS_SOCKET_TIMEOUT_SECONDS,
+                    }
+                ]
+            },
         }
     }
 else:
@@ -268,7 +283,6 @@ REST_FRAMEWORK = {
         "recovery_confirm": "10/minute",
         "email_verify_resend": "5/hour",
         "email_verify_confirm": "10/minute",
-        "staff_invitation_accept": "10/minute",
     },
 }
 
@@ -307,9 +321,13 @@ SPECTACULAR_SETTINGS = {
 # Leave the keys empty and payments stay switched off: the wallet answers "not available yet".
 # Use the sandbox (_TEST) keys until the client's business has passed Flutterwave's KYC.
 FLUTTERWAVE_SECRET_KEY = env("FLUTTERWAVE_SECRET_KEY", default="")
-FLUTTERWAVE_BASE_URL = env("FLUTTERWAVE_BASE_URL", default="https://api.flutterwave.com/v3")
+FLUTTERWAVE_BASE_URL = env(
+    "FLUTTERWAVE_BASE_URL", default="https://api.flutterwave.com/v3"
+)
 # The "secret hash" you type into Flutterwave's webhook settings; they send it back in `verif-hash`.
 FLUTTERWAVE_WEBHOOK_HASH = env("FLUTTERWAVE_WEBHOOK_HASH", default="")
 # Whole UGX.
 WALLET_MIN_AMOUNT = env.int("WALLET_MIN_AMOUNT", default=1000)
 WALLET_MAX_TOPUP = env.int("WALLET_MAX_TOPUP", default=2000000)
+# The first minutes of every session a Deaf user has are free (shown on the My Payments page).
+SESSION_FREE_MINUTES = env.int("SESSION_FREE_MINUTES", default=5)

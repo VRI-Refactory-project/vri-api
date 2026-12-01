@@ -9,11 +9,16 @@ from rest_framework.views import APIView
 
 from apps.core.permissions import IsDeafUser, IsInterpreter
 
-from . import services
-from .models import WalletEntry
+from django.conf import settings
+from django.db import IntegrityError
+
+from . import payments, services
+from .models import PaymentMethod, WalletEntry
 from .providers import ProviderError, ProviderNotConfigured, get_provider
 from .serializers import (
     EntrySerializer,
+    PaymentMethodSerializer,
+    PaymentsSerializer,
     PayoutRequestSerializer,
     TopUpRequestSerializer,
     WalletSerializer,
@@ -55,6 +60,103 @@ class WalletView(APIView):
                 ],
             }
         )
+
+
+class PaymentsView(APIView):
+    permission_classes = [IsDeafUser]
+
+    @extend_schema(
+        tags=TAGS,
+        summary="My payments: totals and the history of what sessions cost",
+        responses={200: PaymentsSerializer},
+    )
+    def get(self, request):
+        rows = payments.history(request.user)
+        return Response(
+            {
+                "currency": "UGX",
+                "free_minutes": settings.SESSION_FREE_MINUTES,
+                "summary": payments.summary(rows),
+                "history": rows,
+            }
+        )
+
+
+class PaymentMethodListCreateView(APIView):
+    permission_classes = [IsDeafUser]
+
+    @extend_schema(
+        tags=TAGS,
+        summary="My saved mobile money numbers",
+        responses={200: PaymentMethodSerializer(many=True)},
+    )
+    def get(self, request):
+        methods = request.user.payment_methods.all()
+        return Response(PaymentMethodSerializer(methods, many=True).data)
+
+    @extend_schema(
+        tags=TAGS,
+        summary="Save a mobile money number",
+        description="The first number saved is selected straight away.",
+        request=PaymentMethodSerializer,
+        responses={201: PaymentMethodSerializer},
+    )
+    def post(self, request):
+        serializer = PaymentMethodSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        try:
+            method = payments.add_method(
+                request.user, data["network"], data["phone_number"]
+            )
+        except IntegrityError:
+            raise ValidationError(
+                {"phone_number": ["You have already saved this number."]}
+            ) from None
+        return Response(
+            PaymentMethodSerializer(method).data, status=status.HTTP_201_CREATED
+        )
+
+
+class PaymentMethodDetailView(APIView):
+    permission_classes = [IsDeafUser]
+
+    def _method(self, request, pk):
+        method = PaymentMethod.objects.filter(user=request.user, pk=pk).first()
+        if method is None:
+            raise NotFound()
+        return method
+
+    @extend_schema(
+        tags=TAGS,
+        summary="Edit a saved number, or select it",
+        request=PaymentMethodSerializer,
+        responses={200: PaymentMethodSerializer},
+    )
+    def patch(self, request, pk):
+        method = self._method(request, pk)
+        serializer = PaymentMethodSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        try:
+            if "network" in data:
+                method.network = data["network"]
+            if "phone_number" in data:
+                method.phone_number = data["phone_number"]
+            method.save(update_fields=["network", "phone_number"])
+        except IntegrityError:
+            raise ValidationError(
+                {"phone_number": ["You have already saved this number."]}
+            ) from None
+        if data.get("is_selected"):
+            payments.select_method(method)
+        method.refresh_from_db()
+        return Response(PaymentMethodSerializer(method).data)
+
+    @extend_schema(tags=TAGS, summary="Remove a saved number", responses={204: None})
+    def delete(self, request, pk):
+        payments.remove_method(self._method(request, pk))
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class TopUpCreateView(APIView):
