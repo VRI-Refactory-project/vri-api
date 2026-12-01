@@ -24,7 +24,7 @@ paid host with a persistent disk and real email (see the limits at the bottom).
    | `CORS_ALLOWED_ORIGINS` | your Vercel URL, e.g. `https://signconnect.vercel.app` (no trailing slash) |
    | `CSRF_TRUSTED_ORIGINS` | the same Vercel URL (needed for Django admin login over HTTPS) |
    `SECRET_KEY` is generated automatically. `DJANGO_SETTINGS_MODULE=config.settings.staging` is set by the blueprint.
-3. Deploy. On every start the container runs migrations, collects static files and starts gunicorn.
+3. Deploy. On every start the container runs migrations, collects static files and starts Daphne (the ASGI server, which also serves the WebSockets).
 4. Check `https://<your-service>.onrender.com/api/docs/` opens Swagger.
 
 ### Create an admin user (once)
@@ -51,5 +51,5 @@ docker compose run --rm -e DATABASE_URL="<neon connection string>" -e DJANGO_SET
   Open the site a few minutes before a demo, or ping `/api/health/` (it also wakes the Neon database) with a free uptime monitor.
 - No persistent disk: uploaded certificates are lost on every redeploy or restart.
 - No email: account recovery codes are printed in the Render logs.
-- One gunicorn worker and an in-memory cache, so rate limits are per process. Fine for a demo.
+- One Daphne process and an in-memory cache, so rate limits are per process. Fine for a demo.
 - Swagger docs are public in `staging`. They are staff-only in `prod`.

@@ -13,7 +13,7 @@ from rest_framework import serializers, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.generics import RetrieveAPIView
 from rest_framework.parsers import FormParser, MultiPartParser  # ADDED
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -59,7 +59,6 @@ from .serializers import (
     InstitutionAlertSerializer,
     OwnProfileUpdateSerializer,
     StaffCreateSerializer,
-    StaffInvitationAcceptSerializer,
     StaffSerializer,
     StaffUpdateSerializer,
     TutorialSerializer,
@@ -101,7 +100,7 @@ def notify_institution(profile, decision):
         return
 
     approved = decision == InstitutionStatus.APPROVED
-    frontend_url = settings.WEB_APP_URL.rstrip("/")
+    frontend_url = settings.FRONTEND_URL.rstrip("/")
     subject = (
         "Institution account approved"
         if approved
@@ -112,6 +111,7 @@ def notify_institution(profile, decision):
             f"Hello {profile.user.full_name},\n\n"
             f"Your application for {profile.organisation_name} has been approved. "
             "You can now sign in to your institution account:\n"
+            "Log in: "
             f"{frontend_url}/sign-in"
         )
     else:
@@ -120,13 +120,26 @@ def notify_institution(profile, decision):
             f"Your application for {profile.organisation_name} has been rejected.\n\n"
             f"Reason: {profile.rejection_reason}\n\n"
             "You may update your application and apply again here:\n"
-            f"{frontend_url}/register/institution"
+            f"{settings.WEB_APP_URL.rstrip('/')}/register/institution"
         )
     try:
+        # The HTML version shows a button instead of the link line.
+        if approved:
+            login_url = f"{frontend_url}/sign-in"
+            html = branded_html(
+                message.replace(f"\nLog in: {login_url}", ""),
+                icon="approved",
+                button=("Sign in to SignConnect", login_url),
+            )
+        else:
+            apply_url = f"{settings.WEB_APP_URL.rstrip('/')}/register/institution"
+            html = branded_html(
+                message.replace(f"\n{apply_url}", ""), button=("Apply again", apply_url)
+            )
         send_branded_email(
             subject,
             message,
-            branded_html(message),
+            html,
             profile.user.email,
             profile.user.full_name,
             log=logger,
@@ -493,7 +506,7 @@ class InstitutionStaffMixin:
 
 
 class StaffListCreateView(InstitutionStaffMixin, APIView):
-    """List your institution's staff, or invite a staff member to set a password."""
+    """List your institution's staff, or create an account with a temporary password."""
 
     @extend_schema(
         tags=["Institution Staff"],
@@ -521,7 +534,7 @@ class StaffListCreateView(InstitutionStaffMixin, APIView):
 
     @extend_schema(
         tags=["Institution Staff"],
-        summary="Add a staff member and email a password setup invitation",
+        summary="Add a staff member and email login details",
         request=StaffCreateSerializer,
         responses={
             201: StaffSerializer,
@@ -529,7 +542,7 @@ class StaffListCreateView(InstitutionStaffMixin, APIView):
                 description="Invalid or duplicate details (same rules as registration)."
             ),
             503: OpenApiResponse(
-                description="The invitation email could not be sent; nothing was created."
+                description="The login email could not be sent; nothing was created."
             ),
             **STAFF_ERRORS,
         },
@@ -545,7 +558,7 @@ class StaffListCreateView(InstitutionStaffMixin, APIView):
         except staff.StaffEmailError:
             return Response(
                 {
-                    "detail": "The invitation could not be emailed, so the staff account was not created. "
+                    "detail": "The login details could not be emailed, so the staff account was not created. "
                     "Please try again later."
                 },
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -553,33 +566,6 @@ class StaffListCreateView(InstitutionStaffMixin, APIView):
         return Response(
             StaffSerializer(membership).data, status=status.HTTP_201_CREATED
         )
-
-
-class StaffInvitationAcceptView(APIView):
-    permission_classes = [AllowAny]
-    throttle_scope = "staff_invitation_accept"
-
-    @extend_schema(
-        tags=["Institution Staff"],
-        summary="Accept a staff invitation and set a password",
-        request=StaffInvitationAcceptSerializer,
-        responses={200: OpenApiResponse(description="Login session and user details.")},
-    )
-    def post(self, request):
-        from apps.accounts.serializers import TokenPairSerializer
-
-        serializer = StaffInvitationAcceptSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        user = staff.accept_staff_invitation(
-            serializer.validated_data["token"],
-            serializer.validated_data["new_password"],
-            ip=audit.client_ip(request),
-        )
-        response = Response(TokenPairSerializer.for_user(user))
-        response.set_cookie(
-            "active_platform_user", str(user.id), samesite="Lax", httponly=True
-        )
-        return response
 
 
 class StaffDetailView(InstitutionStaffMixin, APIView):

@@ -7,6 +7,18 @@ from django.conf import settings
 from livekit import api
 
 logger = logging.getLogger(__name__)
+TRANSCRIPTION_AGENT_NAME = "vri-live-captions"
+
+
+def _with_transcription_dispatch(token):
+    """Dispatch the captions worker when this token creates the session room."""
+    if settings.LIVEKIT_TRANSCRIPTION_ENABLED:
+        token.with_room_config(
+            api.RoomConfiguration(
+                agents=[api.RoomAgentDispatch(agent_name=TRANSCRIPTION_AGENT_NAME)]
+            )
+        )
+    return token
 
 
 def room_name(service_request):
@@ -38,15 +50,15 @@ def create_call_token(service_request, user):
         can_publish_data=True,
         can_update_own_metadata=True,  # lets people rename themselves in the call
     )
-    return (
+    token = (
         api.AccessToken(settings.LIVEKIT_API_KEY, settings.LIVEKIT_API_SECRET)
         .with_identity(f"user-{user.pk}")
         .with_name(user.full_name)
         .with_metadata(_role_metadata(_CALL_ROLES.get(user.role, "participant")))
         .with_ttl(timedelta(minutes=10))
         .with_grants(grants)
-        .to_jwt()
     )
+    return _with_transcription_dispatch(token).to_jwt()
 
 
 def create_guest_token(service_request, invitation):
@@ -59,15 +71,15 @@ def create_guest_token(service_request, invitation):
         can_publish_data=True,
         can_update_own_metadata=True,  # lets the guest rename themselves in the call
     )
-    return (
+    token = (
         api.AccessToken(settings.LIVEKIT_API_KEY, settings.LIVEKIT_API_SECRET)
         .with_identity(f"guest-{invitation.pk}")
         .with_name("Hearing guest")
         .with_metadata(_role_metadata("guest"))
         .with_ttl(timedelta(minutes=10))
         .with_grants(grants)
-        .to_jwt()
     )
+    return _with_transcription_dispatch(token).to_jwt()
 
 
 async def _identities_in_room(room):

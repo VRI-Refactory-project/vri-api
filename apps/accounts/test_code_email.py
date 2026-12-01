@@ -24,9 +24,10 @@ class CodeEmailPartsTests(SimpleTestCase):
         subject, text, html = self.parts(RecoveryCode.Purpose.EMAIL_VERIFY)
         self.assertEqual(subject, "Verify your SignConnect email")
         self.assertIn("482910", text)
-        self.assertIn("expires in 60 seconds", text)
+        self.assertIn("expires in 1 minute", text)
         self.assertIn(">482910</div>", html)
-        self.assertIn("Verify your email address", html)
+        self.assertIn("Confirm your email", html)
+        self.assertTrue(text.startswith("Hi Amina,"))
 
     def test_recovery_email_warns_not_to_share_the_code(self):
         subject, text, html = self.parts(RecoveryCode.Purpose.SELF_RECOVERY)
@@ -84,5 +85,11 @@ class BrevoSendingTests(SimpleTestCase):
 
 
 class CodeLifetimeTests(SimpleTestCase):
-    def test_codes_last_at_most_60_seconds(self):
-        self.assertLessEqual(RecoveryCode.LIFETIME.total_seconds(), 60)
+    def test_codes_last_at_most_10_minutes(self):
+        """Long enough to switch to the email app and type the code; still short-lived."""
+        self.assertLessEqual(RecoveryCode.LIFETIME.total_seconds(), 10 * 60)
+
+    def test_the_email_says_how_long_in_minutes(self):
+        self.assertEqual(recovery.expiry_text(600), "This code expires in 10 minutes and works once.")
+        self.assertEqual(recovery.expiry_text(60), "This code expires in 1 minute and works once.")
+        self.assertEqual(recovery.expiry_text(45), "This code expires in 45 seconds and works once.")

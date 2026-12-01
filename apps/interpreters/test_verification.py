@@ -303,6 +303,15 @@ class ApproveRejectApiTests(DecisionApiMixin, APITestCase):
         self.assertIn("certificate", str(response.data["detail"]))
         self.assertFalse(VerificationDecision.objects.exists())
 
+    def test_rejected_interpreter_without_a_certificate_cannot_be_approved(self):
+        rejected = make_interpreter("0772000014", status=VerificationStatus.REJECTED)
+        response = self.act("approve", rejected)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("certificate", str(response.data["detail"]))
+        rejected.refresh_from_db()
+        self.assertEqual(rejected.verification_status, VerificationStatus.REJECTED)
+        self.assertFalse(VerificationDecision.objects.exists())
+
     def test_reject_needs_a_reason(self):
         for body in (None, "", "   "):
             response = self.act("reject", self.profile, body)
@@ -444,11 +453,15 @@ class VerificationEmailTests(DecisionApiMixin, APITestCase):
         add_certificate(self.profile)
 
     def test_approval_email(self):
-        self.act("approve", self.profile)
+        with self.settings(FRONTEND_URL="https://web.test"):
+            self.act("approve", self.profile)
         self.assertEqual(len(mail.outbox), 1)
         email = mail.outbox[0]
         self.assertEqual(email.to, [self.profile.user.email])
         self.assertIn("approved", email.subject)
+        self.assertIn("Log in: https://web.test/sign-in", email.body)
+        self.assertIn('<a href="https://web.test/sign-in"', email.alternatives[0][0])
+        self.assertNotIn("token", email.body.lower())
 
     def test_rejection_email_includes_the_reason(self):
         self.act("reject", self.profile, "Please upload a certificate issued by UNAD.")
