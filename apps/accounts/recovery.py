@@ -182,42 +182,67 @@ def mask_email(email):
     return f"{name[:2]}{'*' * max(len(name) - 2, 1)}@{domain}"
 
 
+def first_name(user):
+    """"Amina" for "Amina Okafor"; "there" when there is no name, so "Hi there,"."""
+    parts = (getattr(user, "full_name", "") or "").split()
+    return parts[0] if parts else "there"
+
+
+def expiry_text(seconds):
+    """"This code expires in 10 minutes and works once." (or seconds, for a lifetime under a minute)."""
+    if seconds >= 60 and seconds % 60 == 0:
+        minutes = seconds // 60
+        span = f"{minutes} minute{'' if minutes == 1 else 's'}"
+    else:
+        span = f"{seconds} seconds"
+    return f"This code expires in {span} and works once."
+
+
 def _code_email_parts(user, code, purpose, target_user, seconds):
-    """The subject, plain-text body and HTML body for a one-time-code email."""
-    expires = f"This code expires in {seconds} seconds and works once."
+    """The subject, plain-text body and HTML body for a one-time-code email.
+
+    Short, plain sentences: many people who use SignConnect read English as a second language,
+    after sign language.
+    """
+    expires = expiry_text(seconds)
     if purpose == RecoveryCode.Purpose.EMAIL_VERIFY:
         subject = "Verify your SignConnect email"
-        heading = "Verify your email address"
-        intro = "Enter this code in SignConnect to confirm that this email address is yours."
-        safety = (
-            "Did not create a SignConnect account? You can ignore this email. "
-            "Nothing will happen unless the code is entered."
+        heading = "Confirm your email"
+        icon = "verify"
+        intro = (
+            "Welcome to SignConnect! One quick step: confirm that this email address is yours. "
+            "We use it for booking reminders and to keep your account safe."
         )
+        safety = "Never share this code with anyone. Did not sign up? You can ignore this email."
     elif purpose == RecoveryCode.Purpose.SELF_RECOVERY:
         subject = "Your SignConnect recovery code"
-        heading = "Recover your account"
-        intro = "Use this code to get back into your SignConnect account."
+        heading = "Let's get you back in"
+        icon = "recover"
+        intro = "You asked to get back into your SignConnect account. Use this code to continue."
         safety = (
-            "Did not ask to recover your account? Ignore this email. Your account has not "
-            "changed. Never share this code with anyone, including SignConnect staff."
+            "Never share this code with anyone, including SignConnect staff. Did not ask for it? "
+            "Ignore this email: your account has not changed."
         )
     else:
         subject = "Confirm a SignConnect password reset"
         heading = "Confirm a password reset"
+        icon = "confirm"
         intro = (
             f"You asked to reset the password/PIN for {target_user.full_name} "
             f"({target_user.phone_number}). Enter this code to confirm."
         )
         safety = "Did not request this? Tell the tech lead immediately."
-    text = f"Hello {user.full_name},\n\n{intro}\n\nYour code: {code}\n\n{expires}\n\n{safety}\n"
+    greeting = f"Hi {first_name(user)},"
+    text = f"{greeting}\n\n{intro}\n\nYour code: {code}\n\n{expires}\n\n{safety}\n"
     html = code_email_html(
         heading=heading,
-        greeting=f"Hello {user.full_name},",
+        greeting=greeting,
         intro=intro,
         code=code,
         expires_text=expires,
         safety_note=safety,
         preheader=f"Your SignConnect code is {code}. {expires}",
+        icon=icon,
     )
     return subject, text, html
 

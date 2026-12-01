@@ -155,8 +155,12 @@ def _send_login_details(membership, admin, temporary_password):
         f"Log in: {login_url}\n\n"
         "If you were not expecting this email, contact your institution's administrator.\n"
     )
-    html = branded_html(body, highlight=temporary_password).replace(
-        f"Log in: {login_url}", f'<a href="{login_url}">Log in</a>'
+    # The HTML version shows a button instead of the "Log in:" line.
+    html = branded_html(
+        body.replace(f"Log in: {login_url}\n\n", ""),
+        highlight=temporary_password,
+        icon="invite",
+        button=("Sign in to SignConnect", login_url),
     )
     send_branded_email(
         "Your SignConnect staff account login details",

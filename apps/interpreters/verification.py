@@ -134,9 +134,11 @@ def notify_interpreter(decision):
             "Sign in to SignConnect and set yourself as available to start receiving interpreting requests.\n"
             f"Log in: {login_url}\n"
         )
-        html_message = branded_html(body).replace(
-            f"Log in: {login_url}",
-            f'<a href="{login_url}">Log in</a>',
+        # The HTML version shows a button instead of the "Log in:" line.
+        html_message = branded_html(
+            body.replace(f"Log in: {login_url}\n", ""),
+            icon="approved",
+            button=("Sign in to SignConnect", login_url),
         )
     else:
         subject = "Your SignConnect interpreter verification was not approved"

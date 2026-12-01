@@ -63,7 +63,15 @@ def send_invitation_email(invitation, inviter):
         "The link stops working when the session ends.\n"
         "If you were not expecting this email, you can ignore it.\n"
     )
-    html = branded_html(body)
+    # The HTML version shows a "Join the session" button instead of the bare link.
+    link = invitation_link(invitation)
+    html = branded_html(
+        body.replace(
+            f"Open this link when you are ready:\n\n{link}\n\n", "Join when you are ready.\n\n"
+        ),
+        icon="session",
+        button=("Join the session", link),
+    )
 
     if getattr(settings, "BREVO_API_KEY", ""):
         _send_with_brevo(invitation.email, subject, body, html)

@@ -64,7 +64,9 @@ class BrandingTests(SimpleTestCase):
 
         from .emailing import branded_html, code_email_html
 
-        palette = {"#382c77", "#f5f4fb", "#ffffff", "#cbd5e1", "#1e293b", "#64748b"}
+        from .emailing import ACCENT, AMBER, AMBER_BG, BORDER, BRAND_PURPLE, MUTED, PAGE_BG, TEXT, TINT, WHITE
+
+        palette = {BRAND_PURPLE, ACCENT, TINT, PAGE_BG, WHITE, BORDER, TEXT, MUTED, AMBER_BG, AMBER}
         html = code_email_html("H", "Hello,", "Intro.", "123456", "Expires.", "Careful.")
         html += branded_html("Hello,\n\nYour code: 123456", highlight="123456")
         used = {c.lower() for c in re.findall(r"#[0-9a-fA-F]{6}\b", html)}
@@ -103,3 +105,70 @@ class BrandingTests(SimpleTestCase):
             html = branded_html("Hello,")
         self.assertNotIn("<img", html)
         self.assertIn(">SignConnect</td>", html)
+
+
+LOGO = "https://example.com/email-logo.png"
+
+
+class RedesignTests(SimpleTestCase):
+    """The friendlier layout: icons from the web app, buttons, and no links in code emails."""
+
+    def code_html(self, **extra):
+        from .emailing import code_email_html
+
+        return code_email_html("Heading", "Hi Amina,", "Intro.", "482910", "Expires.", "Careful.", **extra)
+
+    def test_a_code_email_has_no_links_or_buttons(self):
+        from django.test import override_settings
+
+        with override_settings(EMAIL_LOGO_URL=LOGO):
+            html = self.code_html(icon="verify")
+        self.assertNotIn("<a ", html)
+        self.assertNotIn("href", html)
+        self.assertIn("Go back to the SignConnect page where you asked for this code", html)
+
+    def test_icons_are_served_next_to_the_logo(self):
+        from django.test import override_settings
+
+        with override_settings(EMAIL_LOGO_URL=LOGO):
+            html = self.code_html(icon="recover")
+        self.assertIn('src="https://example.com/email-icons/recover.png"', html)
+        self.assertIn('src="https://example.com/email-icons/clock.png"', html)
+        self.assertIn('src="https://example.com/email-icons/lock.png"', html)
+
+    def test_without_a_logo_url_there_are_no_images_at_all(self):
+        from django.test import override_settings
+
+        with override_settings(EMAIL_LOGO_URL=""):
+            html = self.code_html(icon="recover")
+        self.assertNotIn("<img", html)
+        self.assertIn("Keep it safe.", html)
+
+    def test_an_unknown_icon_is_left_out(self):
+        from django.test import override_settings
+
+        from .emailing import branded_html
+
+        with override_settings(EMAIL_LOGO_URL=LOGO):
+            html = branded_html("Hello,", icon="../../secrets")
+        self.assertNotIn("secrets", html)
+
+    def test_other_emails_can_have_a_button(self):
+        from .emailing import branded_html
+
+        html = branded_html("Hello,", button=("Sign in to SignConnect", "https://example.com/sign-in"))
+        self.assertIn('href="https://example.com/sign-in"', html)
+        self.assertIn("Sign in to SignConnect", html)
+
+    def test_no_emoji_anywhere(self):
+        import re
+
+        from .emailing import branded_html
+
+        html = self.code_html(icon="verify") + branded_html("Hello,", icon="approved")
+        self.assertIsNone(re.search("[🌀-🫿☀-➿]", html))
+
+    def test_footer_points_to_help_and_says_where_we_are(self):
+        html = self.code_html()
+        self.assertIn("Help &amp; Support", html)
+        self.assertIn("Kampala, Uganda", html)

@@ -303,7 +303,7 @@ class InstitutionApprovalTests(APITestCase):
         self.assertIn("https://web.test/sign-in", mail.outbox[0].body)
         self.assertIn("Log in: https://web.test/sign-in", mail.outbox[0].body)
         self.assertIn(
-            '<a href="https://web.test/sign-in">Log in</a>',
+            '<a href="https://web.test/sign-in"',
             mail.outbox[0].alternatives[0][0],
         )
         self.assertNotIn("token", mail.outbox[0].body.lower())
