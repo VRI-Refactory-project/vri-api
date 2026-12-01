@@ -925,6 +925,6 @@ class InterpreterSessionHistoryView(generics.ListAPIView):
                     ServiceRequest.Status.FAILED,
                 ],
             )
-            .select_related("requester", "video_session")
+            .select_related("requester", "video_session", "scheduled_session")
             .order_by("-created_at", "-id")
         )

@@ -738,6 +738,7 @@ class BookedSessionSerializer(serializers.ModelSerializer):
 
 class InterpreterSessionHistorySerializer(serializers.ModelSerializer):
     with_name = serializers.CharField(source="requester.full_name", read_only=True)
+    scheduled_session_id = serializers.SerializerMethodField()
 
     session_type = serializers.CharField(
         source="get_specialisation_required_display", read_only=True
@@ -754,6 +755,7 @@ class InterpreterSessionHistorySerializer(serializers.ModelSerializer):
         model = ServiceRequest
         fields = (
             "id",
+            "scheduled_session_id",
             "with_name",
             "session_type",
             "start",
@@ -787,6 +789,10 @@ class InterpreterSessionHistorySerializer(serializers.ModelSerializer):
         seconds = (ended_at - video.connected_at).total_seconds()
 
         return max(0, int(seconds // 60))
+
+    def get_scheduled_session_id(self, obj):
+        scheduled_session = getattr(obj, "scheduled_session", None)
+        return scheduled_session.pk if scheduled_session else None
 
     def get_status(self, obj):
         mapping = {
