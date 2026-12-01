@@ -163,6 +163,38 @@ class SendWebPushTests(APITestCase):
         self.assertEqual(message["data"], {"request_id": 7})
 
     @mock.patch("apps.notifications.web_push.webpush")
+    def test_a_new_request_is_sent_urgently_and_kept_for_a_sleeping_browser(
+        self, webpush
+    ):
+        request = Notification.objects.create(
+            user=self.user,
+            title="New interpreting request",
+            body="A new interpreting request has been offered to you.",
+            category=Notification.Category.INCOMING_REQUEST,
+        )
+
+        send_web_push(request)
+
+        kwargs = webpush.call_args.kwargs
+        self.assertEqual(kwargs["headers"], {"Urgency": "high"})
+        self.assertGreater(kwargs["ttl"], 0)
+
+    @mock.patch("apps.notifications.web_push.webpush")
+    def test_a_chat_message_is_kept_for_a_browser_that_is_offline(self, webpush):
+        message = Notification.objects.create(
+            user=self.user,
+            title="New message",
+            body="Hello",
+            category=Notification.Category.CHAT_MESSAGE,
+        )
+
+        send_web_push(message)
+
+        kwargs = webpush.call_args.kwargs
+        self.assertEqual(kwargs["headers"], {"Urgency": "normal"})
+        self.assertGreater(kwargs["ttl"], 0)
+
+    @mock.patch("apps.notifications.web_push.webpush")
     def test_leaves_out_other_people_and_switched_off_browsers(self, webpush):
         WebPushSubscription.objects.create(
             user=self.other,

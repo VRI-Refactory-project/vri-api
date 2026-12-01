@@ -79,6 +79,11 @@ class AdminInterpreterPerformanceTests(APITestCase):
         recent_month = timezone.localtime().replace(
             day=15, hour=12, minute=0, second=0, microsecond=0
         )
+        # Inside the current month whatever today's date is. "10 days ago" fell in the previous month
+        # during the first ten days of every month, so the monthly trend checked below was empty and
+        # CI failed on those days. The start of the month (never later than now) is always in it.
+        month_start = timezone.localtime().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        recent_month = min(timezone.now(), month_start + timedelta(seconds=1))
         self.add_feedback(5, when=recent_month, comment="Great")
         _request, _video, low = self.add_feedback(
             2, when=recent_month, comment="Needs work"

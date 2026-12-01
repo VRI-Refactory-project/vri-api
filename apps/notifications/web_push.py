@@ -18,6 +18,17 @@ from apps.notifications.models import WebPushSubscription
 
 logger = logging.getLogger(__name__)
 
+# How long the browser's push service keeps a message for a browser that is asleep or offline, and how
+# urgent it is. With no time to live the push service drops the message the moment it cannot reach
+# the browser, so a request offered to an interpreter whose phone is idle never arrived. The time to
+# live for a request matches how long the offer stays open; a late "new request" would only mislead.
+DELIVERY = {
+    "incoming_request": {"ttl": 120, "urgency": "high"},
+    "offer_reminder": {"ttl": 60, "urgency": "high"},
+    "chat_message": {"ttl": 3600, "urgency": "normal"},
+}
+DEFAULT_DELIVERY = {"ttl": 3600, "urgency": "normal"}
+
 
 def web_push_ready() -> bool:
     """True when Web Push is switched on and the server has the keys it needs to send."""
@@ -65,6 +76,8 @@ def send_web_push(notification):
         }
     )
 
+    delivery = DELIVERY.get(notification.category, DEFAULT_DELIVERY)
+
     for subscription in subscriptions:
         try:
             webpush(
@@ -77,6 +90,8 @@ def send_web_push(notification):
                 vapid_claims={
                     "sub": settings.WEB_PUSH_CONTACT
                 },  # a new dict: webpush adds to it
+                ttl=delivery["ttl"],
+                headers={"Urgency": delivery["urgency"]},
                 timeout=5,
             )
         except WebPushException as exc:
@@ -92,9 +107,7 @@ def send_web_push(notification):
                         subscription.pk,
                     )
             else:
-                logger.exception(
-                    "Web push failed for notification %s", notification.pk
-                )
+                logger.exception("Web push failed for notification %s", notification.pk)
         except Exception:
             logger.exception("Web push failed for notification %s", notification.pk)
 
