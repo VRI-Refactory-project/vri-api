@@ -441,7 +441,7 @@ def sweep(now=None):
     # 1. Trials that have run out: active, and the first invoice.
     for pk in Subscription.objects.filter(status=Status.TRIAL, trial_ends_at__lte=now).values_list("pk", flat=True):
         with transaction.atomic():
-            sub = Subscription.objects.select_for_update().select_related("plan", "institution").get(pk=pk)
+            sub = Subscription.objects.select_for_update(of=("self",)).select_related("plan", "institution").get(pk=pk)
             if sub.status != Status.TRIAL:
                 continue
             if sub.cancel_at_period_end:
@@ -462,7 +462,7 @@ def sweep(now=None):
     )
     for pk in due_soon.values_list("pk", flat=True):
         with transaction.atomic():
-            sub = Subscription.objects.select_for_update().select_related("plan", "next_plan").get(pk=pk)
+            sub = Subscription.objects.select_for_update(of=("self",)).select_related("plan", "next_plan").get(pk=pk)
             start = sub.current_period_end
             if sub.cancel_at_period_end or sub.invoices.filter(period_start=start).exclude(
                 status=Invoice.Status.CANCELLED
@@ -477,7 +477,7 @@ def sweep(now=None):
     ended = Subscription.objects.filter(status__in=(Status.ACTIVE, Status.PAST_DUE), current_period_end__lte=now)
     for pk in ended.values_list("pk", flat=True):
         with transaction.atomic():
-            sub = Subscription.objects.select_for_update().select_related("next_plan").get(pk=pk)
+            sub = Subscription.objects.select_for_update(of=("self",)).select_related("next_plan").get(pk=pk)
             if sub.current_period_end > now or sub.status not in (Status.ACTIVE, Status.PAST_DUE):
                 continue
             if sub.cancel_at_period_end:
@@ -492,7 +492,12 @@ def sweep(now=None):
     today = timezone.localdate(now)
     for pk in Invoice.objects.filter(status=Invoice.Status.ISSUED, due_date__lt=today).values_list("pk", flat=True):
         with transaction.atomic():
-            invoice = Invoice.objects.select_for_update().select_related("institution", "subscription").get(pk=pk)
+            # of=self: Postgres cannot lock the optional (outer-joined) subscription row.
+            invoice = (
+                Invoice.objects.select_for_update(of=("self",))
+                .select_related("institution", "subscription")
+                .get(pk=pk)
+            )
             if invoice.status != Invoice.Status.ISSUED:
                 continue
             invoice.status = Invoice.Status.OVERDUE
