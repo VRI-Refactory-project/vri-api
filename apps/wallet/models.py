@@ -49,6 +49,14 @@ class WalletEntry(models.Model):
     phone_number = models.CharField(max_length=20, blank=True)
     network = models.CharField(max_length=10, blank=True)
     description = models.CharField(max_length=200, blank=True)
+    # The session a charge (or a refund of it) is for. Empty for top-ups and payouts.
+    service_request = models.ForeignKey(
+        "service_requests.ServiceRequest",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="wallet_entries",
+    )
     failure_reason = models.CharField(max_length=200, blank=True)
     created_at = models.DateTimeField(default=timezone.now, db_index=True)
     completed_at = models.DateTimeField(null=True, blank=True)
@@ -64,3 +72,43 @@ class WalletEntry(models.Model):
 
     def __str__(self):
         return f"{self.user_id} {self.kind} {self.amount} ({self.status})"
+
+
+class PaymentMethod(models.Model):
+    """A mobile money number a Deaf user pays for sessions from. One of them is the selected one.
+
+    The full number is kept so a payment prompt can be sent to it; the API only ever shows it masked.
+    """
+
+    class Network(models.TextChoices):
+        MTN = "MTN", "MTN Mobile Money"
+        AIRTEL = "AIRTEL", "Airtel Money"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="payment_methods",
+    )
+    network = models.CharField(max_length=10, choices=Network.choices)
+    phone_number = models.CharField(
+        max_length=20, help_text="Digits only, e.g. 256771234567."
+    )
+    is_selected = models.BooleanField(default=False)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-is_selected", "created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "phone_number"], name="payment_method_unique_number"
+            ),
+            # At most one selected method per person.
+            models.UniqueConstraint(
+                fields=["user"],
+                condition=models.Q(is_selected=True),
+                name="payment_method_one_selected",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.user_id} {self.network} ({'selected' if self.is_selected else 'saved'})"

@@ -103,3 +103,69 @@ class WalletSerializer(serializers.Serializer):
         help_text="Everything that has come in and settled, whether or not it was paid out since."
     )
     transactions = EntrySerializer(many=True)
+
+
+class PaymentMethodSerializer(serializers.Serializer):
+    """A saved mobile money number. The number is only ever shown masked."""
+
+    id = serializers.IntegerField(read_only=True)
+    network = serializers.ChoiceField(choices=NETWORKS)
+    phone_number = serializers.CharField(
+        write_only=True, help_text="The full number. It is never sent back."
+    )
+    phone_masked = serializers.SerializerMethodField(
+        help_text="For example +256 77• ••• 482."
+    )
+    is_selected = serializers.BooleanField(
+        required=False,
+        help_text="Only `true` is accepted: select another number to unselect this one.",
+    )
+
+    def get_phone_masked(self, obj) -> str:
+        from .payments import mask_number
+
+        return mask_number(obj.phone_number)
+
+    def validate_phone_number(self, value):
+        return phone_digits(value)
+
+    def validate_is_selected(self, value):
+        if not value:
+            raise serializers.ValidationError(
+                "Select another number instead; one number is always selected."
+            )
+        return value
+
+
+class PaymentRowSerializer(serializers.Serializer):
+    id = serializers.IntegerField(help_text="The session's id.")
+    description = serializers.CharField()
+    date = serializers.DateTimeField()
+    duration_minutes = serializers.IntegerField(allow_null=True)
+    provider = serializers.CharField(
+        help_text="MTN or AIRTEL; empty when nothing was charged."
+    )
+    amount = serializers.IntegerField(
+        allow_null=True,
+        help_text="Whole UGX; null while the session has not been billed.",
+    )
+    status = serializers.ChoiceField(
+        choices=["successful", "failed", "refunded", "free", "pending", "unbilled"]
+    )
+
+
+class PaymentSummarySerializer(serializers.Serializer):
+    total_spent = serializers.IntegerField()
+    spent_this_month = serializers.IntegerField()
+    completed_sessions = serializers.IntegerField()
+    by_provider = serializers.ListField(
+        child=serializers.DictField(),
+        help_text="This month's spending split by network.",
+    )
+
+
+class PaymentsSerializer(serializers.Serializer):
+    currency = serializers.CharField()
+    free_minutes = serializers.IntegerField()
+    summary = PaymentSummarySerializer()
+    history = PaymentRowSerializer(many=True)
