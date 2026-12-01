@@ -46,6 +46,7 @@ INSTALLED_APPS = [
     "apps.realtime",
     "apps.community",
     "apps.wallet",
+    "apps.billing",
 ]
 
 MIDDLEWARE = [
@@ -338,3 +339,27 @@ WALLET_MIN_AMOUNT = env.int("WALLET_MIN_AMOUNT", default=1000)
 WALLET_MAX_TOPUP = env.int("WALLET_MAX_TOPUP", default=2000000)
 # The first minutes of every session a Deaf user has are free (shown on the My Payments page).
 SESSION_FREE_MINUTES = env.int("SESSION_FREE_MINUTES", default=5)
+
+# --- Billing: institution subscriptions and invoices (apps/billing) ---
+# SignConnect's own details, printed on every invoice. They are PLACEHOLDERS until the real ones are
+# set on the server: while the TIN is the placeholder or any bank detail is empty, invoice PDFs carry a
+# "DRAFT" watermark and the admin Billing page shows a warning (apps/billing/company.py).
+SIGNCONNECT_COMPANY_NAME = env("SIGNCONNECT_COMPANY_NAME", default="SignConnect")
+SIGNCONNECT_TIN = env("SIGNCONNECT_TIN", default="1000000000")  # placeholder, deliberately not a real TIN
+SIGNCONNECT_ADDRESS = env("SIGNCONNECT_ADDRESS", default="Kampala, Uganda")
+# Printed on invoices; placeholders (see apps/billing/company.py) until set.
+SIGNCONNECT_BILLING_EMAIL = env("SIGNCONNECT_BILLING_EMAIL", default="")
+SIGNCONNECT_PHONE = env("SIGNCONNECT_PHONE", default="")
+SIGNCONNECT_BANK_NAME = env("SIGNCONNECT_BANK_NAME", default="")
+SIGNCONNECT_BANK_ACCOUNT_NAME = env("SIGNCONNECT_BANK_ACCOUNT_NAME", default="")
+SIGNCONNECT_BANK_ACCOUNT_NUMBER = env("SIGNCONNECT_BANK_ACCOUNT_NUMBER", default="")
+SIGNCONNECT_BANK_BRANCH = env("SIGNCONNECT_BANK_BRANCH", default="")
+SIGNCONNECT_BANK_SWIFT = env("SIGNCONNECT_BANK_SWIFT", default="")
+# Uganda's standard VAT rate. Plan prices are VAT-exclusive; VAT is added on the invoice.
+BILLING_VAT_PERCENT = env.int("BILLING_VAT_PERCENT", default=18)
+BILLING_PAYMENT_TERMS_DAYS = env.int("BILLING_PAYMENT_TERMS_DAYS", default=14)
+# An institution's first subscription starts with a free trial (money-back guarantee), once only.
+BILLING_TRIAL_DAYS = env.int("BILLING_TRIAL_DAYS", default=7)
+BILLING_TRIAL_MINUTES = env.int("BILLING_TRIAL_MINUTES", default=60)  # enforced once usage is counted
+# The renewal invoice goes out this many days before a period ends.
+BILLING_RENEWAL_NOTICE_DAYS = env.int("BILLING_RENEWAL_NOTICE_DAYS", default=5)

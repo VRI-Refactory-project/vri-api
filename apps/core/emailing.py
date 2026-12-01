@@ -52,7 +52,7 @@ TAGLINE = "Video relay interpreting for Deaf and hard-of-hearing people in Ugand
 PLACE = "Kampala, Uganda"
 
 # The icon above the message, one per kind of email (vri-web/public/email-icons/<name>.png).
-ICONS = ("verify", "recover", "confirm", "approved", "invite", "session", "booking")
+ICONS = ("verify", "recover", "confirm", "approved", "invite", "session", "booking", "invoice")
 
 logger = logging.getLogger("apps.core.emailing")
 

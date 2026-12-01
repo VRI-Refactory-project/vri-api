@@ -1,0 +1,183 @@
+"""Institution billing: price plans, subscriptions and invoices (institution billing, batch 1).
+
+Institutions pay by invoice and bank transfer: SignConnect issues its own numbered invoices, an
+administrator marks them paid once the money is in the bank. Amounts are whole Ugandan shillings.
+Plan prices are VAT-exclusive; VAT is added on the invoice.
+
+Billing never refuses an emergency session: see services.py.
+"""
+
+from django.conf import settings
+from django.db import models
+from django.db.models import Q
+
+
+class BillingPeriod(models.TextChoices):
+    MONTHLY = "monthly", "Monthly"
+    ANNUAL = "annual", "Annual"
+
+
+class Plan(models.Model):
+    """A subscription plan an institution can choose. Set up by SignConnect administrators.
+
+    Changing or retiring a plan never changes what an institution already signed up for: a
+    subscription keeps a copy of the price and minutes it started with.
+    """
+
+    name = models.CharField(max_length=60, unique=True)
+    description = models.CharField(max_length=200, blank=True, default="")
+    minutes_per_month = models.PositiveIntegerField()
+    monthly_price = models.PositiveBigIntegerField(help_text="Whole UGX per month, VAT-exclusive.")
+    annual_price = models.PositiveBigIntegerField(help_text="Whole UGX per year, VAT-exclusive.")
+    is_active = models.BooleanField(default=True, help_text="Retired plans cannot be chosen any more.")
+    sort_order = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "monthly_price", "id"]
+
+    def __str__(self):
+        return self.name
+
+    def price_for(self, period):
+        return self.annual_price if period == BillingPeriod.ANNUAL else self.monthly_price
+
+
+class Subscription(models.Model):
+    """An institution's plan. At most one is open (not cancelled) per institution.
+
+    The first one an institution ever has starts with a free trial. Cancelling during the trial ends it
+    at once and nothing is owed; cancelling later stops the renewal and the service runs to the end of
+    the period already invoiced. A plan change during the trial applies at once, later from the next
+    period (next_plan).
+    """
+
+    class Status(models.TextChoices):
+        TRIAL = "trial", "Free trial"
+        ACTIVE = "active", "Active"
+        PAST_DUE = "past_due", "Payment overdue"
+        CANCELLED = "cancelled", "Cancelled"
+
+    institution = models.ForeignKey(
+        "institutions.InstitutionProfile", on_delete=models.PROTECT, related_name="subscriptions"
+    )
+    plan = models.ForeignKey(Plan, on_delete=models.PROTECT, related_name="subscriptions")
+    billing_period = models.CharField(max_length=10, choices=BillingPeriod.choices)
+    status = models.CharField(max_length=12, choices=Status.choices, db_index=True)
+    # A copy of what was agreed, so later price changes do not alter it.
+    minutes_per_month = models.PositiveIntegerField()
+    price = models.PositiveBigIntegerField(help_text="Whole UGX per billing period, VAT-exclusive.")
+    trial_ends_at = models.DateTimeField(null=True, blank=True)
+    current_period_start = models.DateTimeField()
+    current_period_end = models.DateTimeField()
+    # A change asked for after the trial, applied when the next period starts.
+    next_plan = models.ForeignKey(
+        Plan, on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    next_billing_period = models.CharField(max_length=10, choices=BillingPeriod.choices, blank=True, default="")
+    cancel_at_period_end = models.BooleanField(default=False)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    started_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["institution"],
+                condition=~Q(status="cancelled"),
+                name="one_open_subscription_per_institution",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.institution} on {self.plan} ({self.get_status_display()})"
+
+
+class BillingDetails(models.Model):
+    """Who an institution's invoices are addressed to. Kept by the institution administrator."""
+
+    institution = models.OneToOneField(
+        "institutions.InstitutionProfile", on_delete=models.CASCADE, related_name="billing_details"
+    )
+    billing_email = models.EmailField(blank=True, default="", help_text="Empty: the administrator's email.")
+    address = models.TextField(blank=True, default="")
+    tin = models.CharField(max_length=20, blank=True, default="", help_text="The institution's own TIN, if any.")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Billing details of {self.institution}"
+
+
+class InvoiceCounter(models.Model):
+    """The last invoice number used in a year, so numbers run SC-INV-2026-0001, -0002, ... without gaps."""
+
+    year = models.PositiveSmallIntegerField(primary_key=True)
+    last = models.PositiveIntegerField(default=0)
+
+
+class Invoice(models.Model):
+    """A SignConnect invoice. Never deleted: a mistaken one is cancelled, with a reason.
+
+    Who it is billed to is copied in when it is issued, so it reads the same later.
+    """
+
+    class Status(models.TextChoices):
+        ISSUED = "issued", "Issued"
+        PAID = "paid", "Paid"
+        OVERDUE = "overdue", "Overdue"
+        CANCELLED = "cancelled", "Cancelled"
+
+    number = models.CharField(max_length=24, unique=True)
+    institution = models.ForeignKey(
+        "institutions.InstitutionProfile", on_delete=models.PROTECT, related_name="invoices"
+    )
+    subscription = models.ForeignKey(
+        Subscription, on_delete=models.SET_NULL, null=True, blank=True, related_name="invoices"
+    )
+    period_start = models.DateTimeField(null=True, blank=True)
+    period_end = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.ISSUED, db_index=True)
+    issued_at = models.DateTimeField()
+    due_date = models.DateField()
+    subtotal = models.PositiveBigIntegerField()
+    vat_percent = models.PositiveSmallIntegerField()
+    vat_amount = models.PositiveBigIntegerField()
+    total = models.PositiveBigIntegerField()
+    bill_to_name = models.CharField(max_length=200)
+    bill_to_email = models.EmailField(blank=True, default="")
+    bill_to_address = models.TextField(blank=True, default="")
+    bill_to_tin = models.CharField(max_length=20, blank=True, default="")
+    paid_at = models.DateTimeField(null=True, blank=True)
+    paid_reference = models.CharField(max_length=100, blank=True, default="", help_text="The bank reference.")
+    marked_paid_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    # The Fiscal Document Number of the matching EFRIS invoice issued on URA's portal.
+    efris_fdn = models.CharField(max_length=40, blank=True, default="")
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancel_reason = models.CharField(max_length=200, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-issued_at", "-id"]
+
+    def __str__(self):
+        return f"{self.number} ({self.get_status_display()})"
+
+
+class InvoiceLine(models.Model):
+    invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name="lines")
+    description = models.CharField(max_length=300)
+    quantity = models.PositiveIntegerField(default=1)
+    unit_price = models.PositiveBigIntegerField()
+    amount = models.PositiveBigIntegerField()
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return self.description

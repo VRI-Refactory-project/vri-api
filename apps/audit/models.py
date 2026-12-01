@@ -6,7 +6,7 @@ class AuditLog(models.Model):
     """A record of something an administrator or user did that the platform must be able to account for.
 
     Administrator sign-ins (V2-064), institution lifecycle changes, institution staff changes (V2-006),
-    interpreter requests and offers (V2-009, V2-010, V2-024), and live-session flags (V2-047).
+    interpreter requests and offers (V2-009, V2-010, V2-024), live-session flags (V2-047), and billing.
     Add an `Event` when another action needs recording. Entries are written by `apps.audit.services.record`
     and are read-only in the admin site.
     """
@@ -43,6 +43,14 @@ class AuditLog(models.Model):
         SESSION_FLAGGED = "session_flagged", "Administrator flagged a live session for follow-up"
         SESSION_FLAG_CLEARED = "session_flag_cleared", "Administrator cleared a session's follow-up flag"
         SESSION_ACKNOWLEDGED = "session_acknowledged", "Administrator marked a live session's warnings as seen"
+        PLAN_SAVED = "plan_saved", "Administrator created or changed a price plan"
+        SUBSCRIPTION_STARTED = "subscription_started", "Institution started a subscription"
+        SUBSCRIPTION_CHANGED = "subscription_changed", "Institution changed its subscription plan"
+        SUBSCRIPTION_CANCELLED = "subscription_cancelled", "Institution cancelled its subscription"
+        INVOICE_ISSUED = "invoice_issued", "Invoice issued"
+        INVOICE_PAID = "invoice_paid", "Administrator marked an invoice paid"
+        INVOICE_CANCELLED = "invoice_cancelled", "Administrator cancelled an invoice"
+        INVOICE_FDN_RECORDED = "invoice_fdn_recorded", "Administrator recorded an invoice's EFRIS number"
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
