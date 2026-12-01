@@ -75,7 +75,10 @@ class AdminInterpreterPerformanceTests(APITestCase):
 
     def test_aggregates_only_deaf_ratings_and_completed_ended_sessions(self):
         self.client.force_authenticate(self.admin)
-        recent_month = timezone.now() - timedelta(days=10)
+        # Keep the trend fixtures in this calendar month even when CI runs near month start.
+        recent_month = timezone.localtime().replace(
+            day=15, hour=12, minute=0, second=0, microsecond=0
+        )
         self.add_feedback(5, when=recent_month, comment="Great")
         _request, _video, low = self.add_feedback(
             2, when=recent_month, comment="Needs work"
