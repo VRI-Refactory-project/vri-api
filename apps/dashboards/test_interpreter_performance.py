@@ -75,6 +75,10 @@ class AdminInterpreterPerformanceTests(APITestCase):
 
     def test_aggregates_only_deaf_ratings_and_completed_ended_sessions(self):
         self.client.force_authenticate(self.admin)
+        # Keep the trend fixtures in this calendar month even when CI runs near month start.
+        recent_month = timezone.localtime().replace(
+            day=15, hour=12, minute=0, second=0, microsecond=0
+        )
         # Inside the current month whatever today's date is. "10 days ago" fell in the previous month
         # during the first ten days of every month, so the monthly trend checked below was empty and
         # CI failed on those days. The start of the month (never later than now) is always in it.

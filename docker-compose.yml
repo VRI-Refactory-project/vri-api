@@ -26,3 +26,17 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+
+  transcription-worker:
+    build: .
+    container_name: vri_transcription_worker
+    restart: always
+    command: python -m apps.realtime.transcription_agent start
+    profiles: ["transcription"]
+    volumes:
+      - .:/app
+    env_file:
+      - .env
+    depends_on:
+      redis:
+        condition: service_healthy
