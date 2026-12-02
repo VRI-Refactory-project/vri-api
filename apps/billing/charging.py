@@ -95,9 +95,14 @@ def charge_session_safely(service_request):
     """For end_session: a failure here must never stop a session from ending. It is logged instead, and
     the backfill command can record the session later."""
     try:
-        charge_session(ServiceRequest.objects.get(pk=service_request.pk))
+        charge = charge_session(ServiceRequest.objects.get(pk=service_request.pk))
     except Exception:  # noqa: BLE001 (logged; the session has already ended)
         logger.exception("Could not record the charge for session %s", service_request.pk)
+        return
+    if charge and charge.institution_id:
+        from .limits import check_usage_alerts_safely  # batch 3: 80% and 100% alerts
+
+        check_usage_alerts_safely(charge.institution)
 
 
 # --- usage ---
@@ -143,9 +148,13 @@ def usage(institution, now=None, *, recent=50):
     subscription = current_subscription(institution)
     if subscription is None:
         return None
-    start, end, allowance = usage_window(subscription, now)
+    from .limits import access_problem, allowance as allowance_now  # limits builds on this module
+
+    minutes = allowance_now(subscription, now)
+    start, end = minutes["window_start"], minutes["window_end"]
+    allowance, used = minutes["total"], minutes["used"]
     charges = SessionCharge.objects.filter(institution=institution, ended_at__gte=start, ended_at__lt=end)
-    used = charges.aggregate(total=Sum("minutes"))["total"] or 0
+    problem = access_problem(institution, now)
 
     by_staff = (
         charges.values(
@@ -164,7 +173,11 @@ def usage(institution, now=None, *, recent=50):
         # Calendar days in Kampala time: on 2 Dec a month ending 1 Jan has 30 days left.
         "days_left": max(0, (timezone.localdate(end) - timezone.localdate(now)).days),
         "allowance": allowance,
+        "plan_minutes": minutes["plan_minutes"],
+        "topup_minutes": minutes["topup_minutes"],
         "used": used,
+        # Batch 3: whether non-emergency sessions are limited now, and why (emergencies never are).
+        "limited": {"code": problem.code, "message": problem.message} if problem else None,
         "remaining": max(0, allowance - used),
         "percent": min(100, round(used * 100 / allowance)) if allowance else 0,
         "over": max(0, used - allowance),

@@ -157,12 +157,15 @@ def create_request(
     priority=ServiceRequest.Priority.NORMAL,
     request_key=None,
     request=None,
+    check_billing=True,
 ):
     """Make a request (CREATED) and try to offer it straight away, leaving it OFFERED or PENDING.
 
     Returns ``(request, created)``. ``created`` is False when ``request_key`` matches a request this
     person already made, in which case that request is returned unchanged.
     ``request`` is the HTTP request, used only for the audit entry's IP address.
+    Institution billing (batch 3) may refuse a non-emergency request with BillingBlocked; never an
+    emergency. ``check_billing=False`` is for a replacement the system asks for (a booking honoured).
     """
     if request_key:
         existing = ServiceRequest.objects.filter(
@@ -179,6 +182,12 @@ def create_request(
 
     if priority == ServiceRequest.Priority.EMERGENCY:
         _check_emergency_limit(requester, timezone.now())
+    if check_billing:
+        from apps.billing.limits import ensure_may_start
+
+        ensure_may_start(
+            user_institution(requester), emergency=priority == ServiceRequest.Priority.EMERGENCY
+        )
 
     try:
         with transaction.atomic():

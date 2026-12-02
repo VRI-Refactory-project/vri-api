@@ -1,6 +1,16 @@
 from django.contrib import admin
 
-from .models import BillingDetails, Invoice, InvoiceLine, Plan, SessionCharge, Subscription
+from .models import (
+    BillingAlert,
+    BillingDetails,
+    Invoice,
+    InvoiceLine,
+    Plan,
+    SessionCharge,
+    Subscription,
+    TopUp,
+    UsageWindowClose,
+)
 
 
 @admin.register(Plan)
@@ -59,3 +69,32 @@ class SessionChargeAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+class _ReadOnlyAdmin(admin.ModelAdmin):
+    """Written by the billing rules only (limits.py): never added, edited or deleted here."""
+
+    def get_readonly_fields(self, request, obj=None):
+        return [f.name for f in self.model._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(TopUp)
+class TopUpAdmin(_ReadOnlyAdmin):
+    list_display = ("institution", "minutes", "price", "valid_until", "invoice", "created_at")
+
+
+@admin.register(UsageWindowClose)
+class UsageWindowCloseAdmin(_ReadOnlyAdmin):
+    list_display = ("subscription", "window_start", "window_end", "used", "topup_used", "overage", "invoice")
+
+
+@admin.register(BillingAlert)
+class BillingAlertAdmin(_ReadOnlyAdmin):
+    list_display = ("institution", "kind", "key", "created_at")
+    list_filter = ("kind",)

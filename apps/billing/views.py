@@ -14,9 +14,12 @@ from apps.audit import services as audit
 from apps.audit.models import AuditLog
 from apps.core.permissions import IsAdminRole, IsApprovedInstitution, user_institution, user_staff_membership
 
-from . import charging, company, pdf, services
-from .models import BillingDetails, BillingPeriod, Invoice, Plan
+from . import charging, company, limits, pdf, services
+from .models import BillingDetails, BillingPeriod, Invoice, Plan, Subscription, TopUp
 from .serializers import (
+    BuyTopUpSerializer,
+    TopUpSerializer,
+    TopUpsSerializer,
     UsageSerializer,
     BillingDetailsSerializer,
     FdnSerializer,
@@ -188,6 +191,52 @@ class UsageView(APIView):
     def get(self, request):
         data = charging.usage(user_institution(request.user))
         return Response({"usage": UsageSerializer(data).data if data else None})
+
+
+class TopUpsView(APIView):
+    """Extra minutes (batch 3): GET the packs and this period's purchases; POST {"minutes": n} to buy a
+    pack. The minutes are added at once and invoiced at once (bank transfer, due in the usual days)."""
+
+    permission_classes = [IsInstitutionBillingAdmin]
+
+    def _state(self, institution):
+        subscription = services.current_subscription(institution)
+        reason = ""
+        if subscription is None:
+            reason = "Choose a plan first."
+        elif subscription.status == Subscription.Status.TRIAL:
+            reason = "Extra minutes can be bought once the free trial has ended."
+        bought = (
+            TopUp.objects.filter(
+                subscription=subscription, created_at__gte=subscription.current_period_start
+            ).select_related("invoice")
+            if subscription
+            else TopUp.objects.none()
+        )
+        return {
+            "packs": limits.topup_packs(),
+            "available": not reason,
+            "reason": reason,
+            "vat_percent": company.company_details()["vat_percent"],
+            "bought": [TopUpSerializer(t).data for t in bought],
+        }
+
+    @extend_schema(tags=["Billing"], responses={200: TopUpsSerializer})
+    def get(self, request):
+        return Response(self._state(user_institution(request.user)))
+
+    @extend_schema(tags=["Billing"], request=BuyTopUpSerializer, responses={201: TopUpSerializer})
+    def post(self, request):
+        body = BuyTopUpSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        subscription = services.current_subscription(user_institution(request.user))
+        if subscription is None:
+            raise ValidationError({"detail": "Choose a plan first."})
+        try:
+            topup = limits.buy_topup(subscription, body.validated_data["minutes"], request.user, request=request)
+        except services.BillingError as error:
+            raise _error(error) from None
+        return Response(TopUpSerializer(topup).data, status=201)
 
 
 class InvoiceListView(APIView):

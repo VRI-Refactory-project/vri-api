@@ -11,6 +11,7 @@ urlpatterns = [
     path("subscription/resume/", views.ResumeSubscriptionView.as_view(), name="billing-subscription-resume"),
     path("details/", views.BillingDetailsView.as_view(), name="billing-details"),
     path("usage/", views.UsageView.as_view(), name="billing-usage"),
+    path("topups/", views.TopUpsView.as_view(), name="billing-topups"),
     path("invoices/", views.InvoiceListView.as_view(), name="billing-invoices"),
     path("invoices/<int:pk>/pdf/", views.InvoicePdfView.as_view(), name="billing-invoice-pdf"),
     path("proforma/", views.ProformaPdfView.as_view(), name="billing-proforma"),

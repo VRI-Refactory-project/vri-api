@@ -368,3 +368,14 @@ BILLING_RENEWAL_NOTICE_DAYS = env.int("BILLING_RENEWAL_NOTICE_DAYS", default=5)
 INTERPRETER_RATE_PER_MINUTE = env.int("INTERPRETER_RATE_PER_MINUTE", default=250)
 # One session never counts for more than this, like the Analytics page (a call left running).
 BILLING_MAX_SESSION_MINUTES = env.int("BILLING_MAX_SESSION_MINUTES", default=120)
+# Batch 3 (limits, overage, top-ups, apps/billing/limits.py). Emergencies are never limited by any of these.
+# Institutions without a plan may still use SignConnect until this is turned on (after they have been told).
+BILLING_REQUIRE_PLAN = env.bool("BILLING_REQUIRE_PLAN", default=False)
+# An invoice this many days past its due date limits the institution to emergencies until it is paid.
+BILLING_OVERDUE_GRACE_DAYS = env.int("BILLING_OVERDUE_GRACE_DAYS", default=14)
+# PLACEHOLDER price per minute over the plan (whole UGX, VAT-exclusive).
+BILLING_OVERAGE_RATE_PER_MINUTE = env.int("BILLING_OVERAGE_RATE_PER_MINUTE", default=600)
+# PLACEHOLDER top-up packs: "minutes:price" pairs (whole UGX, VAT-exclusive), comma separated.
+BILLING_TOPUP_PACKS = env("BILLING_TOPUP_PACKS", default="100:55000,500:250000")
+# The usage alert before the minutes run out (percent of the month's minutes).
+BILLING_USAGE_WARNING_PERCENT = env.int("BILLING_USAGE_WARNING_PERCENT", default=80)

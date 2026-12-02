@@ -51,6 +51,7 @@ class AuditLog(models.Model):
         INVOICE_PAID = "invoice_paid", "Administrator marked an invoice paid"
         INVOICE_CANCELLED = "invoice_cancelled", "Administrator cancelled an invoice"
         INVOICE_FDN_RECORDED = "invoice_fdn_recorded", "Administrator recorded an invoice's EFRIS number"
+        TOPUP_BOUGHT = "topup_bought", "Institution bought extra minutes"
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
