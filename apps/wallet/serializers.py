@@ -142,6 +142,10 @@ class PaymentRowSerializer(serializers.Serializer):
     description = serializers.CharField()
     date = serializers.DateTimeField()
     duration_minutes = serializers.IntegerField(allow_null=True)
+    category = serializers.CharField(help_text="The kind of session, e.g. MEDICAL.")
+    category_label = serializers.CharField(
+        help_text="The same, for people to read, e.g. Medical."
+    )
     provider = serializers.CharField(
         help_text="MTN or AIRTEL; empty when nothing was charged."
     )
@@ -158,9 +162,9 @@ class PaymentSummarySerializer(serializers.Serializer):
     total_spent = serializers.IntegerField()
     spent_this_month = serializers.IntegerField()
     completed_sessions = serializers.IntegerField()
-    by_provider = serializers.ListField(
+    by_category = serializers.ListField(
         child=serializers.DictField(),
-        help_text="This month's spending split by network.",
+        help_text="This month's spending by kind of session: category, label, amount.",
     )
 
 

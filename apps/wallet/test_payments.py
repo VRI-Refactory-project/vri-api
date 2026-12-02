@@ -11,12 +11,13 @@ from apps.wallet.models import PaymentMethod, WalletEntry
 from apps.wallet.test_wallet import WalletBase, make_user
 
 
-def session(user, minutes, description="", ended=None):
+def session(user, minutes, description="", ended=None, category="GENERAL"):
     """A completed session that lasted `minutes`, ending now unless told otherwise."""
     ended = ended or timezone.now()
     return ServiceRequest.objects.create(
         requester=user,
         status=ServiceRequest.Status.COMPLETED,
+        specialisation_required=category,
         description=description,
         assigned_at=ended - timedelta(minutes=minutes),
         ended_at=ended,
@@ -166,7 +167,7 @@ class PaymentHistoryTests(WalletBase):
                 "total_spent": 0,
                 "spent_this_month": 0,
                 "completed_sessions": 0,
-                "by_provider": [],
+                "by_category": [],
             },
         )
 
@@ -237,9 +238,9 @@ class PaymentHistoryTests(WalletBase):
         self.assertEqual(data["history"][0]["status"], "refunded")
         self.assertEqual(data["summary"]["total_spent"], 0)
 
-    def test_totals_count_only_what_was_paid_and_split_the_month_by_network(self):
+    def test_totals_count_only_what_was_paid(self):
         now = timezone.now()
-        charge(self.irene, session(self.irene, 25, ended=now), 25000, network="MTN")
+        charge(self.irene, session(self.irene, 25, ended=now), 25000)
         charge(
             self.irene,
             session(self.irene, 18, ended=now - timedelta(minutes=30)),
@@ -247,19 +248,50 @@ class PaymentHistoryTests(WalletBase):
             network="AIRTEL",
         )
         old = now - timedelta(days=70)
-        charge(self.irene, session(self.irene, 30, ended=old), 30000, network="MTN")
+        charge(self.irene, session(self.irene, 30, ended=old), 30000)
         session(self.irene, 3, ended=now - timedelta(hours=1))
         summary = self.get()["summary"]
         self.assertEqual(summary["total_spent"], 70000)
         self.assertEqual(summary["spent_this_month"], 40000)
         self.assertEqual(summary["completed_sessions"], 4)
+
+    def test_this_months_money_is_split_by_kind_of_session_biggest_first(self):
+        now = timezone.now()
+        charge(
+            self.irene, session(self.irene, 25, ended=now, category="MEDICAL"), 25000
+        )
+        charge(
+            self.irene,
+            session(self.irene, 20, ended=now - timedelta(hours=2), category="MEDICAL"),
+            15000,
+        )
+        charge(
+            self.irene,
+            session(self.irene, 18, ended=now - timedelta(hours=3), category="LEGAL"),
+            30000,
+        )
+        # Not this month, not paid, and free: none of these belong in the split.
+        old = now - timedelta(days=70)
+        charge(self.irene, session(self.irene, 30, ended=old, category="OTHER"), 9000)
+        charge(
+            self.irene,
+            session(self.irene, 12, ended=now, category="OTHER"),
+            9000,
+            WalletEntry.Status.FAILED,
+        )
+        session(self.irene, 3, ended=now, category="GENERAL")
         self.assertEqual(
-            summary["by_provider"],
+            self.get()["summary"]["by_category"],
             [
-                {"provider": "AIRTEL", "amount": 15000},
-                {"provider": "MTN", "amount": 25000},
+                {"category": "MEDICAL", "label": "Medical", "amount": 40000},
+                {"category": "LEGAL", "label": "Legal", "amount": 30000},
             ],
         )
+
+    def test_each_row_says_what_kind_of_session_it_was(self):
+        session(self.irene, 3, category="LEGAL")
+        row = self.only_row()
+        self.assertEqual((row["category"], row["category_label"]), ("LEGAL", "Legal"))
 
     def test_newest_session_comes_first(self):
         now = timezone.now()

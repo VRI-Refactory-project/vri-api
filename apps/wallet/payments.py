@@ -103,6 +103,8 @@ def _row(session, entries):
         or f"{session.get_specialisation_required_display()} interpretation",
         "date": date,
         "duration_minutes": duration,
+        "category": session.specialisation_required,
+        "category_label": session.get_specialisation_required_display(),
         "provider": _provider(charge),
         "amount": amount,
         "status": status,
@@ -138,15 +140,19 @@ def summary(rows):
         if (d := timezone.localtime(r["date"])).year == now.year
         and d.month == now.month
     ]
-    by_provider = {}
+    # What this month's money went on, by kind of session, biggest first.
+    by_category = {}
     for r in this_month:
-        by_provider[r["provider"]] = by_provider.get(r["provider"], 0) + r["amount"]
+        key = (r["category"], r["category_label"])
+        by_category[key] = by_category.get(key, 0) + r["amount"]
     return {
         "total_spent": sum(r["amount"] for r in paid),
         "spent_this_month": sum(r["amount"] for r in this_month),
         "completed_sessions": len(rows),
-        "by_provider": [
-            {"provider": provider, "amount": amount}
-            for provider, amount in sorted(by_provider.items())
+        "by_category": [
+            {"category": key, "label": label, "amount": amount}
+            for (key, label), amount in sorted(
+                by_category.items(), key=lambda item: (-item[1], item[0][0])
+            )
         ],
     }
