@@ -394,6 +394,11 @@ def end_session(service_request, ended_by=None, *, close_room=True):
         )
         if close_room:
             transaction.on_commit(lambda: end_room(locked))
+        # Institution billing, batch 2: the minutes this session used and the interpreter's earning.
+        # After the save, and a failure there is only logged: billing never stops a session ending.
+        from apps.billing.charging import charge_session_safely
+
+        transaction.on_commit(lambda: charge_session_safely(locked))
     return locked
 
 

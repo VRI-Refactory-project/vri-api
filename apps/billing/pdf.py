@@ -159,7 +159,11 @@ def _facts(facts):
 
 def _lines(lines, subtotal, vat_percent, vat_amount, total, total_label):
     rows = [[_p("DESCRIPTION", HEAD), _p("QTY", HEAD_R), _p("UNIT PRICE", HEAD_R), _p("AMOUNT", HEAD_R)]]
-    rows += [[_p(d), _p(q, TEXT_R), _p(ugx(u), TEXT_R), _p(ugx(a), TEXT_R)] for d, q, u, a in lines]
+    for d, q, u, a in lines:
+        if u == 0 and a == 0:  # an information line (e.g. minutes used): no price
+            rows.append([_p(d, SMALL), _p(""), _p(""), _p("–", TEXT_R)])
+        else:
+            rows.append([_p(d), _p(q, TEXT_R), _p(ugx(u), TEXT_R), _p(ugx(a), TEXT_R)])
     items = Table(rows, colWidths=[WIDTH - 230, 40, 95, 95], repeatRows=1)
     n = len(rows)
     items.setStyle(

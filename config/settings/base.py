@@ -363,3 +363,8 @@ BILLING_TRIAL_DAYS = env.int("BILLING_TRIAL_DAYS", default=7)
 BILLING_TRIAL_MINUTES = env.int("BILLING_TRIAL_MINUTES", default=60)  # enforced once usage is counted
 # The renewal invoice goes out this many days before a period ends.
 BILLING_RENEWAL_NOTICE_DAYS = env.int("BILLING_RENEWAL_NOTICE_DAYS", default=5)
+# Batch 2 (usage and the charging rule, apps/billing/charging.py). PLACEHOLDER rate until the real one is
+# agreed: it is paid into interpreters' wallets, so change it here (the .env) before it goes live.
+INTERPRETER_RATE_PER_MINUTE = env.int("INTERPRETER_RATE_PER_MINUTE", default=250)
+# One session never counts for more than this, like the Analytics page (a call left running).
+BILLING_MAX_SESSION_MINUTES = env.int("BILLING_MAX_SESSION_MINUTES", default=120)

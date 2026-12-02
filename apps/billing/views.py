@@ -14,9 +14,10 @@ from apps.audit import services as audit
 from apps.audit.models import AuditLog
 from apps.core.permissions import IsAdminRole, IsApprovedInstitution, user_institution, user_staff_membership
 
-from . import company, pdf, services
+from . import charging, company, pdf, services
 from .models import BillingDetails, BillingPeriod, Invoice, Plan
 from .serializers import (
+    UsageSerializer,
     BillingDetailsSerializer,
     FdnSerializer,
     InvoiceSerializer,
@@ -175,6 +176,18 @@ class BillingDetailsView(APIView):
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return self.get(request)
+
+
+class UsageView(APIView):
+    """This month's minutes against the plan (the trial's during the trial), by staff member, and the
+    sessions. {"usage": null} when the institution has no plan."""
+
+    permission_classes = [IsInstitutionBillingAdmin]
+
+    @extend_schema(tags=["Billing"], responses={200: UsageSerializer})
+    def get(self, request):
+        data = charging.usage(user_institution(request.user))
+        return Response({"usage": UsageSerializer(data).data if data else None})
 
 
 class InvoiceListView(APIView):

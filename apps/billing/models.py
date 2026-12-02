@@ -181,3 +181,49 @@ class InvoiceLine(models.Model):
 
     def __str__(self):
         return self.description
+
+
+class SessionCharge(models.Model):
+    """What one finished session counted for (batch 2: usage and the one charging rule, charging.py).
+
+    Written once when the session ends and never changed, so a later change of rates or plans does not
+    alter past sessions. Whoever started the call pays: staff (or an administrator) of an institution
+    use the institution's plan minutes; a Deaf user's own sessions are not charged here yet.
+    """
+
+    class Payer(models.TextChoices):
+        INSTITUTION = "institution", "Institution"
+        DEAF_USER = "deaf_user", "Deaf user"
+
+    service_request = models.OneToOneField(
+        "service_requests.ServiceRequest", on_delete=models.PROTECT, related_name="charge"
+    )
+    payer = models.CharField(max_length=12, choices=Payer.choices)
+    institution = models.ForeignKey(
+        "institutions.InstitutionProfile",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="session_charges",
+    )
+    # When the session ended: which usage window (month) its minutes count in.
+    ended_at = models.DateTimeField(db_index=True)
+    minutes = models.PositiveIntegerField()
+    emergency = models.BooleanField(default=False)
+    interpreter = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    interpreter_rate = models.PositiveIntegerField(help_text="Whole UGX per minute when the session ended.")
+    interpreter_earning = models.PositiveBigIntegerField(default=0)
+    # The earning paid into the interpreter's wallet; empty when none was paid (e.g. backfilled usage).
+    earning_entry = models.OneToOneField(
+        "wallet.WalletEntry", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-ended_at", "-id"]
+        indexes = [models.Index(fields=["institution", "ended_at"])]
+
+    def __str__(self):
+        return f"Session {self.service_request_id}: {self.minutes} min ({self.get_payer_display()})"
