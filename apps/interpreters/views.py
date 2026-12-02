@@ -20,6 +20,7 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.billing.limits import BillingBlocked, ensure_may_start
 from apps.core.permissions import (
     HasVerifiedEmail,
     IsAdminRole,
@@ -677,6 +678,12 @@ class CreateScheduledSessionView(generics.CreateAPIView):
                 )
             except scheduling.BookingNotAvailable as error:
                 raise ValidationError({"time": str(error)}) from None
+            # Institution billing (batch 3): no new bookings while the institution is limited. Bookings
+            # made earlier are honoured.
+            try:
+                ensure_may_start(user_institution(self.request.user), emergency=False)
+            except BillingBlocked as blocked:
+                raise PermissionDenied({"detail": blocked.message, "code": blocked.code}) from None
             session = serializer.save(
                 deaf_user=self.request.user,
                 institution=user_institution(self.request.user),

@@ -10,6 +10,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.billing.limits import BillingBlocked
 from apps.core.permissions import IsApprovedInstitution, IsDeafUser, IsInterpreter
 from apps.realtime.ice import ice_servers
 from apps.service_requests.call_tokens import (
@@ -83,6 +84,12 @@ class ServiceRequestListCreateView(generics.ListCreateAPIView):
         try:
             service_request, created = create_request(
                 requester=request.user, request=request, **serializer.validated_data
+            )
+        except BillingBlocked as blocked:
+            # Institution billing (batch 3): a non-emergency request while the institution is limited.
+            return Response(
+                {"detail": blocked.message, "code": blocked.code},
+                status=status.HTTP_403_FORBIDDEN,
             )
         except EmergencyLimitReached:
             return Response(

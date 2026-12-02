@@ -264,12 +264,13 @@ def resume(subscription, user, *, request=None, now=None):
 def may_start_session(institution, *, emergency):
     """Whether billing lets this institution's staff start a session. An emergency always may.
 
-    (Batch 1 only records subscriptions; minutes and overdue limits are enforced in a later batch, and
-    they too must leave emergencies alone.)
+    The rules (batch 3) are in limits.py; this answers yes or no.
     """
     if emergency:
         return True  # never refused because of billing
-    return True  # batch 1: no limits yet
+    from .limits import access_problem
+
+    return access_problem(institution) is None
 
 
 # --- invoices ------------------------------------------------------------------------------------
@@ -283,7 +284,7 @@ def _next_number(now):
     return f"SC-INV-{year}-{counter.last:04d}"
 
 
-def issue_invoice(institution, lines, *, subscription=None, period=(None, None), now=None):
+def issue_invoice(institution, lines, *, subscription=None, period=(None, None), now=None, kind=Invoice.Kind.PLAN):
     """Issue an invoice. `lines` are (description, quantity, unit_price) in whole UGX, VAT-exclusive."""
     now = now or timezone.now()
     with transaction.atomic():
@@ -292,6 +293,7 @@ def issue_invoice(institution, lines, *, subscription=None, period=(None, None),
         vat = vat_for(subtotal, percent)
         invoice = Invoice.objects.create(
             number=_next_number(now),
+            kind=kind,
             institution=institution,
             subscription=subscription,
             period_start=period[0],
@@ -480,6 +482,12 @@ def sweep(now=None):
             )
             counts["renewals_issued"] += 1
 
+    # 2b. Months that have ended: top-up minutes used and overage worked out, overage invoiced (batch 3).
+    #     Before the periods roll over, so the last month of a period is closed on the right plan.
+    from .limits import alert_long_overdue, close_finished_windows
+
+    counts["months_closed"] = close_finished_windows(now)
+
     # 3. Periods that have ended: the next one starts, or the subscription ends if it was cancelled.
     ended = Subscription.objects.filter(status__in=(Status.ACTIVE, Status.PAST_DUE), current_period_end__lte=now)
     for pk in ended.values_list("pk", flat=True):
@@ -526,6 +534,8 @@ def sweep(now=None):
             )
             counts["overdue"] += 1
 
+    # 5. Invoices so overdue that only emergencies work now: tell the institution, once per invoice.
+    counts["overdue_limited"] = alert_long_overdue(now)
     return counts
 
 

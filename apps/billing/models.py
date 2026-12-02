@@ -77,6 +77,9 @@ class Subscription(models.Model):
     )
     next_billing_period = models.CharField(max_length=10, choices=BillingPeriod.choices, blank=True, default="")
     cancel_at_period_end = models.BooleanField(default=False)
+    # Batch 3: the end of the last monthly usage window that was closed (overage worked out and
+    # invoiced). Empty until the first window after the trial closes.
+    usage_closed_until = models.DateTimeField(null=True, blank=True)
     cancelled_at = models.DateTimeField(null=True, blank=True)
     started_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+"
@@ -131,7 +134,13 @@ class Invoice(models.Model):
         OVERDUE = "overdue", "Overdue"
         CANCELLED = "cancelled", "Cancelled"
 
+    class Kind(models.TextChoices):
+        PLAN = "plan", "Plan"
+        TOPUP = "topup", "Extra minutes"
+        OVERAGE = "overage", "Minutes over the plan"
+
     number = models.CharField(max_length=24, unique=True)
+    kind = models.CharField(max_length=10, choices=Kind.choices, default=Kind.PLAN)
     institution = models.ForeignKey(
         "institutions.InstitutionProfile", on_delete=models.PROTECT, related_name="invoices"
     )
@@ -227,3 +236,76 @@ class SessionCharge(models.Model):
 
     def __str__(self):
         return f"Session {self.service_request_id}: {self.minutes} min ({self.get_payer_display()})"
+
+
+class TopUp(models.Model):
+    """Extra minutes an institution administrator bought (batch 3). Added at once, invoiced at once, and
+    usable until the end of the billing period they were bought in."""
+
+    subscription = models.ForeignKey(Subscription, on_delete=models.PROTECT, related_name="topups")
+    institution = models.ForeignKey(
+        "institutions.InstitutionProfile", on_delete=models.PROTECT, related_name="topups"
+    )
+    minutes = models.PositiveIntegerField()
+    price = models.PositiveBigIntegerField(help_text="Whole UGX, VAT-exclusive.")
+    valid_until = models.DateTimeField()
+    invoice = models.OneToOneField(Invoice, on_delete=models.PROTECT, related_name="topup")
+    bought_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+"
+    )
+    created_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return f"+{self.minutes} min for {self.institution}"
+
+
+class UsageWindowClose(models.Model):
+    """One closed month of a subscription (batch 3): what was used, how much came from top-ups, and the
+    minutes over the plan (invoiced at the rate of the day). Written once by the sweep."""
+
+    subscription = models.ForeignKey(Subscription, on_delete=models.PROTECT, related_name="closed_windows")
+    window_start = models.DateTimeField()
+    window_end = models.DateTimeField()
+    plan_minutes = models.PositiveIntegerField()
+    used = models.PositiveIntegerField()
+    topup_used = models.PositiveIntegerField(default=0)
+    overage = models.PositiveIntegerField(default=0)
+    invoice = models.OneToOneField(
+        Invoice, on_delete=models.PROTECT, null=True, blank=True, related_name="usage_window"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-window_start"]
+        constraints = [
+            models.UniqueConstraint(fields=["subscription", "window_start"], name="one_close_per_usage_window"),
+        ]
+
+    def __str__(self):
+        return f"{self.subscription} {self.window_start:%Y-%m-%d}: {self.used} used, {self.overage} over"
+
+
+class BillingAlert(models.Model):
+    """That an institution was already told something once (80% or 100% of a month's minutes, an
+    invoice so overdue that only emergencies work), so it is never sent twice."""
+
+    class Kind(models.TextChoices):
+        USAGE_80 = "usage_80", "80% of minutes used"
+        USAGE_100 = "usage_100", "All minutes used"
+        OVERDUE_LIMIT = "overdue_limit", "Only emergencies until an overdue invoice is paid"
+
+    institution = models.ForeignKey(
+        "institutions.InstitutionProfile", on_delete=models.CASCADE, related_name="billing_alerts"
+    )
+    kind = models.CharField(max_length=20, choices=Kind.choices)
+    # Which month (its start) or which invoice (its number) the alert was about.
+    key = models.CharField(max_length=40)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["institution", "kind", "key"], name="one_billing_alert_per_key"),
+        ]

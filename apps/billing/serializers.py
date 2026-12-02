@@ -71,12 +71,15 @@ class InvoiceSerializer(serializers.ModelSerializer):
     lines = InvoiceLineSerializer(many=True, read_only=True)
     status_label = serializers.CharField(source="get_status_display", read_only=True)
     institution = serializers.CharField(source="institution.organisation_name", read_only=True)
+    kind_label = serializers.CharField(source="get_kind_display", read_only=True)
 
     class Meta:
         model = Invoice
         fields = (
             "id",
             "number",
+            "kind",
+            "kind_label",
             "institution",
             "status",
             "status_label",
@@ -126,6 +129,11 @@ class UsageSessionSerializer(serializers.Serializer):
     emergency = serializers.BooleanField()
 
 
+class UsageLimitSerializer(serializers.Serializer):
+    code = serializers.CharField()
+    message = serializers.CharField()
+
+
 class UsageSerializer(serializers.Serializer):
     """This month's minutes against the allowance (the trial's during the trial)."""
 
@@ -134,9 +142,40 @@ class UsageSerializer(serializers.Serializer):
     window_end = serializers.DateTimeField()
     days_left = serializers.IntegerField()
     allowance = serializers.IntegerField()
+    plan_minutes = serializers.IntegerField()
+    topup_minutes = serializers.IntegerField()
     used = serializers.IntegerField()
+    limited = UsageLimitSerializer(allow_null=True)
     remaining = serializers.IntegerField()
     percent = serializers.IntegerField()
     over = serializers.IntegerField()
     by_staff = UsageStaffSerializer(many=True)
     sessions = UsageSessionSerializer(many=True)
+
+
+class TopUpPackSerializer(serializers.Serializer):
+    minutes = serializers.IntegerField()
+    price = serializers.IntegerField()
+
+
+class TopUpSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    minutes = serializers.IntegerField()
+    price = serializers.IntegerField()
+    valid_until = serializers.DateTimeField()
+    created_at = serializers.DateTimeField()
+    invoice = serializers.CharField(source="invoice.number")
+
+
+class TopUpsSerializer(serializers.Serializer):
+    """The packs on offer, whether they can be bought now, and this period's purchases."""
+
+    packs = TopUpPackSerializer(many=True)
+    available = serializers.BooleanField()
+    reason = serializers.CharField(allow_blank=True)
+    vat_percent = serializers.IntegerField()
+    bought = TopUpSerializer(many=True)
+
+
+class BuyTopUpSerializer(serializers.Serializer):
+    minutes = serializers.IntegerField(min_value=1)

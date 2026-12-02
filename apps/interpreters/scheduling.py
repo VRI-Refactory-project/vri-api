@@ -875,6 +875,7 @@ def handle_no_shows(*, now=None):
                     requester=session.deaf_user,
                     specialisation_required=_replacement_specialisation(session),
                     description=f"Replacement for booked session: {label}",
+                    check_billing=False,  # the booking is honoured, whatever the minutes left
                 )
             except Exception:  # an open request already, or the emergency limit: the booker is told above
                 logger.exception(
