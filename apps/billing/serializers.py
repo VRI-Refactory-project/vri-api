@@ -108,3 +108,35 @@ class FdnSerializer(serializers.Serializer):
 
 class ReasonSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=200)
+
+
+class UsageStaffSerializer(serializers.Serializer):
+    staff_id = serializers.IntegerField(allow_null=True)
+    name = serializers.CharField()
+    department = serializers.CharField()
+    minutes = serializers.IntegerField()
+    sessions = serializers.IntegerField()
+
+
+class UsageSessionSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    ended_at = serializers.DateTimeField()
+    staff = serializers.CharField()
+    minutes = serializers.IntegerField()
+    emergency = serializers.BooleanField()
+
+
+class UsageSerializer(serializers.Serializer):
+    """This month's minutes against the allowance (the trial's during the trial)."""
+
+    trial = serializers.BooleanField()
+    window_start = serializers.DateTimeField()
+    window_end = serializers.DateTimeField()
+    days_left = serializers.IntegerField()
+    allowance = serializers.IntegerField()
+    used = serializers.IntegerField()
+    remaining = serializers.IntegerField()
+    percent = serializers.IntegerField()
+    over = serializers.IntegerField()
+    by_staff = UsageStaffSerializer(many=True)
+    sessions = UsageSessionSerializer(many=True)

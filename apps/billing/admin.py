@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import BillingDetails, Invoice, InvoiceLine, Plan, Subscription
+from .models import BillingDetails, Invoice, InvoiceLine, Plan, SessionCharge, Subscription
 
 
 @admin.register(Plan)
@@ -43,3 +43,19 @@ class InvoiceAdmin(admin.ModelAdmin):
 
 
 admin.site.register(BillingDetails)
+
+
+@admin.register(SessionCharge)
+class SessionChargeAdmin(admin.ModelAdmin):
+    """Read-only: written once when a session ends (charging.py)."""
+
+    list_display = ("service_request", "institution", "minutes", "emergency", "interpreter_earning", "ended_at")
+    list_filter = ("payer", "emergency")
+    search_fields = ("institution__organisation_name",)
+    readonly_fields = [f.name for f in SessionCharge._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

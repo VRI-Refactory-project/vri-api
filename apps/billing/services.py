@@ -321,13 +321,15 @@ def period_line(plan_name, period, minutes, start, end):
     return f"{plan_name} plan ({label}), {_day(start)} to {_day(end)}: {minutes:,} minutes per month"
 
 
-def issue_period_invoice(subscription, start, end, *, plan=None, period=None, now=None):
+def issue_period_invoice(subscription, start, end, *, plan=None, period=None, now=None, notes=()):
+    """The invoice for one billing period. `notes` are information lines at UGX 0 (e.g. minutes used)."""
     plan = plan or subscription.plan
     period = period or subscription.billing_period
     price = plan.price_for(period)
     return issue_invoice(
         subscription.institution,
-        [(period_line(plan.name, period, plan.minutes_per_month, start, end), 1, price)],
+        [(period_line(plan.name, period, plan.minutes_per_month, start, end), 1, price)]
+        + [(note, 1, 0) for note in notes],
         subscription=subscription,
         period=(start, end),
         now=now,
@@ -470,7 +472,12 @@ def sweep(now=None):
                 continue
             plan = sub.next_plan or sub.plan
             period = sub.next_billing_period or sub.billing_period
-            issue_period_invoice(sub, start, period_end(start, period), plan=plan, period=period, now=now)
+            from .charging import usage_line  # charging builds on this module
+
+            issue_period_invoice(
+                sub, start, period_end(start, period), plan=plan, period=period, now=now,
+                notes=[usage_line(sub, now)],
+            )
             counts["renewals_issued"] += 1
 
     # 3. Periods that have ended: the next one starts, or the subscription ends if it was cancelled.
