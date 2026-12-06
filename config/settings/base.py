@@ -379,3 +379,24 @@ BILLING_OVERAGE_RATE_PER_MINUTE = env.int("BILLING_OVERAGE_RATE_PER_MINUTE", def
 BILLING_TOPUP_PACKS = env("BILLING_TOPUP_PACKS", default="100:55000,500:250000")
 # The usage alert before the minutes run out (percent of the month's minutes).
 BILLING_USAGE_WARNING_PERCENT = env.int("BILLING_USAGE_WARNING_PERCENT", default=80)
+# --- Deaf users' own sessions: what a session costs (apps/billing/pricing.py) ---
+# From the VRI pricing model. Money is whole UGX. Change them in the .env, not in code.
+# The interpreter earns this for a 30-minute session; every minute is paid at the same rate.
+PRICING_INTERPRETER_EARNING_PER_30_MIN = env.int(
+    "PRICING_INTERPRETER_EARNING_PER_30_MIN", default=40000
+)
+PRICING_PLATFORM_FEE_PERCENT = env.int("PRICING_PLATFORM_FEE_PERCENT", default=15)
+PRICING_URGENT_SURCHARGE_PERCENT = env.int(
+    "PRICING_URGENT_SURCHARGE_PERCENT", default=30
+)
+PRICING_SPECIALISED_SURCHARGE_PERCENT = env.int(
+    "PRICING_SPECIALISED_SURCHARGE_PERCENT", default=20
+)
+PRICING_ROUND_UP_TO = env.int("PRICING_ROUND_UP_TO", default=1000)
+# The first minutes of every session cost the person nothing (SESSION_FREE_MINUTES, above).
+# The subsidy: people who registered by the end of the offer get a discount, and some free minutes a month.
+# BILLING_START_DATE (YYYY-MM-DD) is the day charging starts; empty means nobody is eligible yet.
+BILLING_START_DATE = env("BILLING_START_DATE", default="")
+SUBSIDY_OFFER_DAYS = env.int("SUBSIDY_OFFER_DAYS", default=15)
+SUBSIDY_DISCOUNT_PERCENT = env.int("SUBSIDY_DISCOUNT_PERCENT", default=50)
+SUBSIDY_FREE_MINUTES_PER_MONTH = env.int("SUBSIDY_FREE_MINUTES_PER_MONTH", default=60)
