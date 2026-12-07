@@ -27,7 +27,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
-
   backend:
     build: .
     container_name: vri_django_backend
@@ -45,9 +44,6 @@ services:
       db:
         condition: service_healthy
 
-volumes:
-  postgres_data:
-
   transcription-worker:
     build: .
     container_name: vri_transcription_worker
@@ -61,3 +57,6 @@ volumes:
     depends_on:
       redis:
         condition: service_healthy
+
+volumes:
+  postgres_data:
