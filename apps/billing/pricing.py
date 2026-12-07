@@ -4,15 +4,17 @@ database or a payment provider: it takes minutes and says what each side gets an
 The rules, in the order they apply:
 1. The first ``SESSION_FREE_MINUTES`` (5) of a person's FIRST session are free, as a welcome offer. Billing
    starts at minute 6 of that session. Every later session is billed from minute 1.
-2. Each billed minute is priced at the 30-minute rate: the interpreter's earning per minute, plus the
-   platform fee (a share of the total price), rounded UP to ``PRICING_ROUND_UP_TO``.
+2. The billed minutes are priced from the VRI price list (``PRICING_EARNINGS_BY_LENGTH``: what the interpreter
+   earns for a 15, 30 and 60 minute session). A length between two rows is worked out in proportion, and past
+   the last row the last row's per-minute rate carries on. The price is that earning plus the platform fee
+   (a share of the total price), rounded UP to ``PRICING_ROUND_UP_TO``. Longer sessions cost less per minute.
 3. An emergency adds the urgent surcharge and a medical or legal session adds the
    specialised one. Both can apply and they add together. The interpreter keeps the surcharge on their share.
 4. An eligible person (registered during the offer) first uses up their free subsidised minutes for the
    month, then pays a discounted price. The subsidy is funded by someone else, so interpreters are paid in full.
 
-The interpreter is paid for EVERY minute, including the free ones: the platform covers them (``free_cost``),
-which happens once per person.
+The interpreter is paid for the whole session, including the free minutes: the platform covers the
+difference (``free_cost``), which happens once per person.
 """
 
 from dataclasses import dataclass
@@ -33,15 +35,15 @@ class Quote:
     billable_minutes: int  # the rest
     subsidised_minutes: int  # billable minutes covered by the monthly free allowance
     paid_minutes: int  # billable minutes the person pays for
-    interpreter_earning: int  # what the interpreter is paid, for every minute
+    interpreter_earning: int  # what the interpreter is paid for the whole session
     session_value: int  # the full price of the billable minutes, before any subsidy
     subsidy_cost: int  # the part of that paid by the funder instead of the person
     amount_due: int  # what the person pays
     platform_fee: (
-        int  # session_value minus the interpreter's earning for the billable minutes
+        int  # session_value minus what the interpreter earns for the billable minutes
     )
     free_cost: (
-        int  # the interpreter's earning for the free minutes, covered by the platform
+        int  # what the interpreter earns for the free minutes, covered by the platform
     )
 
 
@@ -54,11 +56,35 @@ def _round_up(value):
     return int((value / step).to_integral_value(rounding=ROUND_CEILING) * step)
 
 
+def _earning_rows():
+    """The price list's rows as (minutes, interpreter earning), shortest first, e.g. 15:25000,30:40000,60:70000."""
+    rows = []
+    for part in str(settings.PRICING_EARNINGS_BY_LENGTH).split(","):
+        minutes, earning = part.strip().split(":")
+        rows.append((int(minutes), Decimal(earning)))
+    return sorted(rows)
+
+
+def _list_earning(minutes):
+    """What the interpreter earns for a session this long, read off the price list. Between two rows it is in
+    proportion; before the first row it runs from zero; after the last row the last row's rate carries on."""
+    rows = _earning_rows()
+    last_minutes, last_earning = rows[-1]
+    if minutes >= last_minutes:
+        return last_earning / last_minutes * minutes
+    before_minutes, before_earning = 0, Decimal(0)
+    for row_minutes, row_earning in rows:
+        if minutes <= row_minutes:
+            share = Decimal(minutes - before_minutes) / (row_minutes - before_minutes)
+            return before_earning + (row_earning - before_earning) * share
+        before_minutes, before_earning = row_minutes, row_earning
+    return last_earning  # not reached
+
+
 def _earning(minutes, surcharge):
-    """What the interpreter is paid for these minutes. Never rounded down below the exact amount's nearest UGX."""
-    per_minute = Decimal(settings.PRICING_INTERPRETER_EARNING_PER_30_MIN) / 30
+    """What the interpreter is paid for a session this long, to the nearest UGX, with any surcharge."""
     return int(
-        (per_minute * minutes * (1 + surcharge)).to_integral_value(
+        (_list_earning(minutes) * (1 + surcharge)).to_integral_value(
             rounding=ROUND_HALF_UP
         )
     )
@@ -116,7 +142,7 @@ def quote(
         subsidy_cost=value - due,
         amount_due=due,
         platform_fee=value - _earning(billable, surcharge),
-        free_cost=_earning(free, surcharge),
+        free_cost=_earning(minutes, surcharge) - _earning(billable, surcharge),
     )
 
 

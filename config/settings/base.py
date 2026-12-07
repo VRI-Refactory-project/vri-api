@@ -381,9 +381,10 @@ BILLING_TOPUP_PACKS = env("BILLING_TOPUP_PACKS", default="100:55000,500:250000")
 BILLING_USAGE_WARNING_PERCENT = env.int("BILLING_USAGE_WARNING_PERCENT", default=80)
 # --- Deaf users' own sessions: what a session costs (apps/billing/pricing.py) ---
 # From the VRI pricing model. Money is whole UGX. Change them in the .env, not in code.
-# The interpreter earns this for a 30-minute session; every minute is paid at the same rate.
-PRICING_INTERPRETER_EARNING_PER_30_MIN = env.int(
-    "PRICING_INTERPRETER_EARNING_PER_30_MIN", default=40000
+# What the interpreter earns for a session of each length ("minutes:earning", from the price list).
+# A session between two rows is priced in proportion; past the last row its per-minute rate carries on.
+PRICING_EARNINGS_BY_LENGTH = env(
+    "PRICING_EARNINGS_BY_LENGTH", default="15:25000,30:40000,60:70000"
 )
 PRICING_PLATFORM_FEE_PERCENT = env.int("PRICING_PLATFORM_FEE_PERCENT", default=15)
 PRICING_URGENT_SURCHARGE_PERCENT = env.int(

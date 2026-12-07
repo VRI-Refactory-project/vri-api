@@ -16,13 +16,43 @@ User = get_user_model()
 
 
 class PriceListTests(SimpleTestCase):
-    """An ordinary session has no free minutes, so a 30-minute one is a row of the VRI price list."""
+    """An ordinary session has no free minutes, so a 15, 30 or 60 minute one is a row of the VRI price list."""
 
-    def test_a_standard_30_minute_session(self):
-        q = pricing.quote(30)
-        self.assertEqual(
-            (q.interpreter_earning, q.amount_due, q.platform_fee), (40000, 48000, 8000)
-        )
+    # minutes: (interpreter earns, standard, urgent, specialised, both, interpreter earns with both, subsidised)
+    ROWS = {
+        15: (25000, 30000, 39000, 36000, 45000, 37500, 15000),
+        30: (40000, 48000, 63000, 58000, 72000, 60000, 24000),
+        60: (70000, 83000, 108000, 100000, 125000, 105000, 42000),
+    }
+
+    def test_every_row_of_the_price_list(self):
+        for minutes, row in self.ROWS.items():
+            earns, standard, urgent, specialised, both, earns_both, subsidised = row
+            with self.subTest(minutes=minutes):
+                q = pricing.quote(minutes)
+                self.assertEqual(
+                    (q.interpreter_earning, q.amount_due, q.platform_fee),
+                    (earns, standard, standard - earns),
+                )
+                self.assertEqual(
+                    pricing.quote(minutes, emergency=True).amount_due, urgent
+                )
+                self.assertEqual(
+                    pricing.quote(minutes, specialised=True).amount_due, specialised
+                )
+                both_q = pricing.quote(minutes, emergency=True, specialised=True)
+                self.assertEqual(
+                    (both_q.amount_due, both_q.interpreter_earning), (both, earns_both)
+                )
+                eligible = pricing.quote(minutes, eligible=True)
+                self.assertEqual(
+                    (
+                        eligible.amount_due,
+                        eligible.subsidy_cost,
+                        eligible.interpreter_earning,
+                    ),
+                    (subsidised, standard - subsidised, earns),
+                )
 
     def test_an_emergency_adds_30_percent_and_the_interpreter_keeps_their_share_of_it(
         self,
@@ -30,18 +60,31 @@ class PriceListTests(SimpleTestCase):
         q = pricing.quote(30, emergency=True)
         self.assertEqual((q.amount_due, q.interpreter_earning), (63000, 52000))
 
-    def test_a_specialised_session_adds_20_percent(self):
-        self.assertEqual(pricing.quote(30, specialised=True).amount_due, 58000)
+    def test_longer_sessions_cost_less_per_minute(self):
+        per_minute = [pricing.quote(m).amount_due / m for m in (15, 30, 60)]
+        self.assertEqual(per_minute, sorted(per_minute, reverse=True))
+        self.assertLess(per_minute[2], 1400)  # about 1,383 an hour
 
-    def test_urgent_and_specialised_add_together(self):
-        q = pricing.quote(30, emergency=True, specialised=True)
-        self.assertEqual((q.amount_due, q.interpreter_earning), (72000, 60000))
+    def test_a_length_between_two_rows_is_in_proportion(self):
+        q = pricing.quote(45)  # halfway between 40,000 (30 min) and 70,000 (60 min)
+        self.assertEqual((q.interpreter_earning, q.amount_due), (55000, 65000))
+        q = pricing.quote(31)
+        self.assertEqual((q.interpreter_earning, q.amount_due), (41000, 49000))
 
-    def test_an_eligible_person_pays_half_and_the_funder_pays_the_rest(self):
-        q = pricing.quote(30, eligible=True)
-        self.assertEqual(
-            (q.amount_due, q.subsidy_cost, q.interpreter_earning), (24000, 24000, 40000)
-        )
+    def test_under_15_minutes_runs_from_zero(self):
+        q = pricing.quote(5)  # a third of the 15 minute row
+        self.assertEqual(q.interpreter_earning, 8333)
+
+    def test_after_an_hour_the_hourly_rate_carries_on(self):
+        q = pricing.quote(90)  # 70,000 an hour, so 105,000
+        self.assertEqual((q.interpreter_earning, q.amount_due), (105000, 124000))
+
+    def test_the_price_never_goes_down_as_a_session_gets_longer(self):
+        previous = 0
+        for minutes in range(1, 241):
+            price = pricing.quote(minutes).amount_due
+            self.assertGreaterEqual(price, previous, minutes)
+            previous = price
 
     def test_the_price_is_never_below_what_the_interpreter_earns(self):
         for minutes in range(1, 241):
@@ -52,6 +95,10 @@ class PriceListTests(SimpleTestCase):
         for minutes in (7, 13, 29, 47, 91):
             self.assertEqual(pricing.quote(minutes).amount_due % 1000, 0)
 
+    @override_settings(PRICING_EARNINGS_BY_LENGTH="30:40000")
+    def test_the_rows_come_from_the_setting(self):
+        self.assertEqual(pricing.quote(60).interpreter_earning, 80000)
+
 
 class FreeMinutesTests(SimpleTestCase):
     """The first 5 minutes are free, but only in a person's first session."""
@@ -61,7 +108,7 @@ class FreeMinutesTests(SimpleTestCase):
     ):
         q = pricing.quote(4, first_session=True)
         self.assertEqual((q.billable_minutes, q.amount_due, q.session_value), (0, 0, 0))
-        self.assertEqual((q.interpreter_earning, q.free_cost), (5333, 5333))
+        self.assertEqual((q.interpreter_earning, q.free_cost), (6667, 6667))
 
     def test_exactly_5_minutes_is_still_free_in_a_first_session(self):
         self.assertEqual(pricing.quote(5, first_session=True).amount_due, 0)
@@ -76,10 +123,15 @@ class FreeMinutesTests(SimpleTestCase):
         self.assertEqual(
             (q.free_minutes, q.billable_minutes, q.paid_minutes), (5, 25, 25)
         )
-        self.assertEqual(q.amount_due, 40000)
+        # The 25 billed minutes are priced like a 25 minute session: 35,000 earned, so 42,000.
+        self.assertEqual(q.amount_due, 42000)
         # The interpreter is paid for all 30 minutes; the 5 free ones cost the platform, once per person.
-        self.assertEqual((q.interpreter_earning, q.free_cost), (40000, 6667))
-        self.assertEqual(q.platform_fee, 40000 - 33333)
+        self.assertEqual((q.interpreter_earning, q.free_cost), (40000, 5000))
+        self.assertEqual(q.platform_fee, 42000 - 35000)
+        # What the platform nets: the fee on the 25 billed minutes, less the free minutes it covered.
+        self.assertEqual(
+            q.amount_due - q.interpreter_earning, q.platform_fee - q.free_cost
+        )
 
     def test_every_later_session_is_billed_from_the_first_minute(self):
         q = pricing.quote(4)
