@@ -94,6 +94,9 @@ class PaymentMethod(models.Model):
         max_length=20, help_text="Digits only, e.g. 256771234567."
     )
     is_selected = models.BooleanField(default=False)
+    # When the person agreed that this number is charged automatically when a session ends.
+    # Empty means they have not, and nothing is taken.
+    auto_charge_accepted_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
