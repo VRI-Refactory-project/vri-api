@@ -16,7 +16,7 @@ from apps.institutions.test_sessions import make_staff
 from apps.institutions.test_staff import make_institution
 from apps.service_requests.models import ServiceRequest
 from apps.service_requests.services import create_request, end_session, respond_to_offer
-from apps.service_requests.test_offers import make_interpreter, make_user
+from apps.service_requests.test_offers import make_interpreter
 from apps.wallet import services as wallet
 from apps.wallet.models import WalletEntry
 
@@ -69,7 +69,10 @@ class ChargingBase(APITestCase):
 
     def subscribe(self):
         self.client.force_authenticate(self.admin)
-        self.client.post(reverse("billing-subscription"), {"plan": self.plan.pk, "billing_period": "monthly"})
+        self.client.post(
+            reverse("billing-subscription"),
+            {"plan": self.plan.pk, "billing_period": "monthly"},
+        )
         return Subscription.objects.get(institution=self.institution)
 
 
@@ -82,13 +85,20 @@ class ChargingRuleTests(ChargingBase):
         self.assertEqual(charge.institution, self.institution)
         self.assertEqual(charge.minutes, 25)
         self.assertEqual(charge.interpreter_earning, 25 * 250)
-        entry = WalletEntry.objects.get(user=interpreter.user, kind=WalletEntry.Kind.SESSION_EARNING)
-        self.assertEqual((entry.amount, entry.status), (6250, WalletEntry.Status.COMPLETED))
+        entry = WalletEntry.objects.get(
+            user=interpreter.user, kind=WalletEntry.Kind.SESSION_EARNING
+        )
+        self.assertEqual(
+            (entry.amount, entry.status), (6250, WalletEntry.Status.COMPLETED)
+        )
         self.assertEqual(wallet.balance(interpreter.user)["available"], 6250)
 
     def test_an_administrators_own_session_counts_for_the_institution_too(self):
         request, _ = self.session(self.admin, minutes=10)
-        self.assertEqual(SessionCharge.objects.get(service_request=request).institution, self.institution)
+        self.assertEqual(
+            SessionCharge.objects.get(service_request=request).institution,
+            self.institution,
+        )
 
     def test_ending_a_session_twice_pays_once(self):
         request, interpreter = self.session(self.staff, minutes=5)
@@ -99,21 +109,20 @@ class ChargingRuleTests(ChargingBase):
         self.assertEqual(SessionCharge.objects.count(), 1)
         self.assertEqual(WalletEntry.objects.filter(user=interpreter.user).count(), 1)
 
-    def test_a_deaf_users_own_session_is_not_charged_here(self):
-        request, interpreter = self.session(make_user(User.Role.DEAF_HOH))
-        self.assertFalse(SessionCharge.objects.exists())
-        self.assertFalse(WalletEntry.objects.filter(user=interpreter.user).exists())
-
     def test_a_long_session_counts_for_at_most_two_hours(self):
         request, _ = self.session(self.staff, minutes=300)
-        self.assertEqual(SessionCharge.objects.get(service_request=request).minutes, 120)
+        self.assertEqual(
+            SessionCharge.objects.get(service_request=request).minutes, 120
+        )
 
     def test_emergencies_are_marked(self):
         request, _ = self.session(self.staff, minutes=3, emergency=True)
         self.assertTrue(SessionCharge.objects.get(service_request=request).emergency)
 
     def test_a_charging_failure_never_stops_a_session_ending(self):
-        with mock.patch("apps.billing.charging.charge_session", side_effect=RuntimeError("boom")):
+        with mock.patch(
+            "apps.billing.charging.charge_session", side_effect=RuntimeError("boom")
+        ):
             with self.assertLogs("apps.billing.charging", "ERROR"):
                 request, _ = self.session(self.staff, minutes=5)
         self.assertEqual(request.status, ServiceRequest.Status.COMPLETED)
@@ -122,17 +131,24 @@ class ChargingRuleTests(ChargingBase):
     def test_the_rate_is_kept_with_the_session(self):
         request, _ = self.session(self.staff, minutes=10)
         charge = SessionCharge.objects.get(service_request=request)
-        self.assertEqual((charge.interpreter_rate, charge.interpreter_earning), (300, 3000))
+        self.assertEqual(
+            (charge.interpreter_rate, charge.interpreter_earning), (300, 3000)
+        )
 
 
 class UsageTests(ChargingBase):
     def test_no_plan_means_no_usage(self):
         self.client.force_authenticate(self.admin)
-        self.assertEqual(self.client.get(reverse("billing-usage")).data, {"usage": None})
+        self.assertEqual(
+            self.client.get(reverse("billing-usage")).data, {"usage": None}
+        )
 
     def test_staff_cannot_see_usage(self):
         self.client.force_authenticate(self.staff)
-        self.assertEqual(self.client.get(reverse("billing-usage")).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(
+            self.client.get(reverse("billing-usage")).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
 
     def test_trial_minutes_by_staff_member(self):
         self.subscribe()
@@ -143,7 +159,9 @@ class UsageTests(ChargingBase):
         usage = self.client.get(reverse("billing-usage")).data["usage"]
 
         self.assertTrue(usage["trial"])
-        self.assertEqual((usage["allowance"], usage["used"], usage["remaining"]), (60, 40, 20))
+        self.assertEqual(
+            (usage["allowance"], usage["used"], usage["remaining"]), (60, 40, 20)
+        )
         self.assertEqual(usage["percent"], 67)
         self.assertEqual(usage["by_staff"][0]["minutes"], 35)
         self.assertEqual(usage["by_staff"][0]["sessions"], 2)
@@ -154,31 +172,42 @@ class UsageTests(ChargingBase):
         self.subscribe()
         self.session(self.staff, minutes=70)
         usage = self.client.get(reverse("billing-usage")).data["usage"]
-        self.assertEqual((usage["remaining"], usage["over"], usage["percent"]), (0, 10, 100))
+        self.assertEqual(
+            (usage["remaining"], usage["over"], usage["percent"]), (0, 10, 100)
+        )
 
     def test_after_the_trial_the_window_is_the_month_with_the_plan_minutes(self):
         subscription = self.subscribe()
         services.sweep(now=subscription.trial_ends_at + timedelta(minutes=1))
         subscription.refresh_from_db()
 
-        start, end, allowance = charging.usage_window(subscription, now=subscription.current_period_start)
-        self.assertEqual((start, end, allowance), (
-            subscription.current_period_start, subscription.current_period_end, 1000
-        ))
+        start, end, allowance = charging.usage_window(
+            subscription, now=subscription.current_period_start
+        )
+        self.assertEqual(
+            (start, end, allowance),
+            (subscription.current_period_start, subscription.current_period_end, 1000),
+        )
 
     def test_an_annual_plans_minutes_are_per_month(self):
         subscription = self.subscribe()
         Subscription.objects.filter(pk=subscription.pk).update(
             status=Subscription.Status.ACTIVE,
             billing_period="annual",
-            current_period_end=services.add_months(subscription.current_period_start, 12),
+            current_period_end=services.add_months(
+                subscription.current_period_start, 12
+            ),
         )
         subscription.refresh_from_db()
-        later = services.add_months(subscription.current_period_start, 3) + timedelta(days=2)
+        later = services.add_months(subscription.current_period_start, 3) + timedelta(
+            days=2
+        )
 
         start, end, _ = charging.usage_window(subscription, now=later)
 
-        self.assertEqual(start, services.add_months(subscription.current_period_start, 3))
+        self.assertEqual(
+            start, services.add_months(subscription.current_period_start, 3)
+        )
         self.assertEqual(end, services.add_months(subscription.current_period_start, 4))
 
     def test_another_institutions_sessions_never_count(self):
@@ -192,10 +221,14 @@ class UsageTests(ChargingBase):
 class RenewalAndBackfillTests(ChargingBase):
     def test_the_renewal_invoice_says_how_many_minutes_were_used(self):
         subscription = self.subscribe()
-        services.sweep(now=subscription.trial_ends_at + timedelta(minutes=1))  # first invoice
+        services.sweep(
+            now=subscription.trial_ends_at + timedelta(minutes=1)
+        )  # first invoice
         subscription.refresh_from_db()
         self.session(self.staff, minutes=30)
-        SessionCharge.objects.update(ended_at=subscription.current_period_start + timedelta(days=1))
+        SessionCharge.objects.update(
+            ended_at=subscription.current_period_start + timedelta(days=1)
+        )
 
         services.sweep(now=subscription.current_period_end - timedelta(days=5))
 
@@ -203,12 +236,16 @@ class RenewalAndBackfillTests(ChargingBase):
         notes = [line for line in renewal.lines.all() if line.amount == 0]
         self.assertEqual(len(notes), 1)
         self.assertIn("30 of 1,000", notes[0].description)
-        self.assertEqual(renewal.subtotal, self.plan.monthly_price)  # the note costs nothing
+        self.assertEqual(
+            renewal.subtotal, self.plan.monthly_price
+        )  # the note costs nothing
         self.assertTrue(pdf.invoice_pdf(renewal).startswith(b"%PDF-"))
 
     def test_backfill_records_earlier_sessions_without_paying(self):
         self.subscribe()
-        with mock.patch("apps.billing.charging.charge_session_safely"):  # as before batch 2
+        with mock.patch(
+            "apps.billing.charging.charge_session_safely"
+        ):  # as before batch 2
             request, interpreter = self.session(self.staff, minutes=12)
         self.assertFalse(SessionCharge.objects.exists())
 
