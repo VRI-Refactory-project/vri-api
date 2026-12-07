@@ -1956,7 +1956,7 @@ components:
     AdminChangePasswordRequest:
       type: object
       properties:
-        old_password:
+        current_password:
           type: string
           writeOnly: true
           minLength: 1
@@ -1971,7 +1971,7 @@ components:
       required:
       - confirm_password
       - new_password
-      - old_password
+      - current_password
     AdminDashboard:
       type: object
       properties:
