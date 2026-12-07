@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.contrib.auth.password_validation import validate_password
 from django.urls import reverse
 from django.utils import timezone
@@ -110,11 +111,11 @@ class AdminProfileSerializer(serializers.ModelSerializer):
 
 
 class AdminChangePasswordSerializer(serializers.Serializer):
-    old_password = serializers.CharField(required=True, write_only=True)
+    current_password = serializers.CharField(required=True, write_only=True)
     new_password = serializers.CharField(required=True, write_only=True)
     confirm_password = serializers.CharField(required=True, write_only=True)
 
-    def validate_old_password(self, value):
+    def validate_current_password(self, value):
         user = self.context["request"].user
         if not user.check_password(value):
             raise serializers.ValidationError(
@@ -127,7 +128,10 @@ class AdminChangePasswordSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {"confirm_password": "New password and confirmation do not match."}
             )
-        validate_password(attrs["new_password"], user=self.context["request"].user)
+        try:
+            validate_password(attrs["new_password"], user=self.context["request"].user)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"new_password": exc.messages}) from exc
         return attrs
 
     def save(self, **kwargs):
