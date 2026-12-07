@@ -7,7 +7,7 @@ from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.test import APITestCase
+from rest_framework.test import APIRequestFactory, APITestCase
 
 from apps.audit.models import AuditLog
 from apps.institutions.models import (
@@ -17,6 +17,7 @@ from apps.institutions.models import (
     InstitutionVerificationDocument,
     StaffRole,
 )
+from apps.administration.serializers import AdminChangePasswordSerializer
 
 User = get_user_model()
 
@@ -56,14 +57,111 @@ class AdminSettingsTests(APITestCase):
 
     def test_change_password_updates_timestamp(self):
         payload = {
-            "old_password": "OldPassword123!",
+            "current_password": "OldPassword123!",
             "new_password": "NewSecurePassword456!",
             "confirm_password": "NewSecurePassword456!",
         }
         response = self.client.post(self.password_url, payload, format="json")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, {"detail": "Password updated successfully."})
         self.admin_user.refresh_from_db()
         self.assertTrue(self.admin_user.check_password("NewSecurePassword456!"))
+
+    def test_change_password_reports_missing_fields(self):
+        response = self.client.post(self.password_url, {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            set(response.data),
+            {"current_password", "new_password", "confirm_password"},
+        )
+
+    def test_change_password_reports_mismatched_passwords(self):
+        response = self.client.post(
+            self.password_url,
+            {
+                "current_password": "OldPassword123!",
+                "new_password": "NewSecurePassword456!",
+                "confirm_password": "DifferentPassword789!",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("confirm_password", response.data)
+
+    def test_change_password_reports_incorrect_current_password(self):
+        response = self.client.post(
+            self.password_url,
+            {
+                "current_password": "IncorrectPassword123!",
+                "new_password": "NewSecurePassword456!",
+                "confirm_password": "NewSecurePassword456!",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("current_password", response.data)
+
+    def test_change_password_requires_admin_authentication(self):
+        self.client.force_authenticate(user=None)
+        response = self.client.post(self.password_url, {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+class AdminChangePasswordSerializerTests(APITestCase):
+    def setUp(self):
+        self.admin_user = User.objects.create_superuser(
+            email="serializer-admin@signconnect.ug",
+            full_name="Serializer Admin",
+            phone_number="+256700000010",
+            password="OldPassword123!",
+        )
+        self.request = APIRequestFactory().post("/")
+        self.request.user = self.admin_user
+
+    def test_serializer_accepts_valid_password_change(self):
+        serializer = AdminChangePasswordSerializer(
+            data={
+                "current_password": "OldPassword123!",
+                "new_password": "NewSecurePassword456!",
+                "confirm_password": "NewSecurePassword456!",
+            },
+            context={"request": self.request},
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+
+    def test_serializer_reports_missing_fields(self):
+        serializer = AdminChangePasswordSerializer(
+            data={}, context={"request": self.request}
+        )
+        self.assertFalse(serializer.is_valid())
+        self.assertEqual(
+            set(serializer.errors),
+            {"current_password", "new_password", "confirm_password"},
+        )
+
+    def test_serializer_reports_mismatched_passwords(self):
+        serializer = AdminChangePasswordSerializer(
+            data={
+                "current_password": "OldPassword123!",
+                "new_password": "NewSecurePassword456!",
+                "confirm_password": "DifferentPassword789!",
+            },
+            context={"request": self.request},
+        )
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("confirm_password", serializer.errors)
+
+    def test_serializer_reports_incorrect_current_password(self):
+        serializer = AdminChangePasswordSerializer(
+            data={
+                "current_password": "IncorrectPassword123!",
+                "new_password": "NewSecurePassword456!",
+                "confirm_password": "NewSecurePassword456!",
+            },
+            context={"request": self.request},
+        )
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("current_password", serializer.errors)
 
 
 class AdminInstitutionManagementTests(APITestCase):
