@@ -582,14 +582,12 @@ class AvailabilityPeriodSerializer(serializers.ModelSerializer):
 
 
 def interpreters_needed(duration) -> int:
-    """Sessions longer than the institution billing's long-call length need two interpreters."""
-    from django.conf import settings
-
-    return settings.BILLING_LONG_CALL_MULTIPLIER if (duration or 0) > settings.BILLING_LONG_CALL_MINUTES else 1
+    """Each booked session is one block of at most 2 hours, with one interpreter. Kept for the apps."""
+    return 1
 
 
 class ScheduledSessionSerializer(serializers.ModelSerializer):
-    # Institution billing: sessions over two hours need two interpreters (and are charged double).
+    # One interpreter per session: long bookings are split into 2-hour blocks (scheduling.split_into_blocks).
     interpreters_needed = serializers.SerializerMethodField()
 
     def get_interpreters_needed(self, obj) -> int:
