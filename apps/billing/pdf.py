@@ -18,7 +18,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from . import company
-from .services import ugx
+from .services import payment_text, ugx, wht_for
 
 BRAND = colors.HexColor("#382c77")
 ACCENT = colors.HexColor("#7c6cf0")
@@ -179,26 +179,28 @@ def _lines(lines, subtotal, vat_percent, vat_amount, total, total_label):
             ]
         )
     )
-    totals = Table(
-        [
+    # No VAT is charged (SignConnect is not VAT registered); an older invoice that had VAT still shows it.
+    rows = []
+    if vat_amount:
+        rows += [
             [_p("Subtotal"), _p(ugx(subtotal), TEXT_R)],
             [_p(f"VAT ({vat_percent}%)"), _p(ugx(vat_amount), TEXT_R)],
-            [_p(total_label, DUE_LABEL), _p(ugx(total), DUE_AMOUNT)],
-        ],
-        colWidths=[105, 125],
-    )
+        ]
+    last = len(rows)
+    rows.append([_p(total_label, DUE_LABEL), _p(ugx(total), DUE_AMOUNT)])
+    totals = Table(rows, colWidths=[105, 125])
     totals.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 2), (-1, 2), BRAND),
+                ("BACKGROUND", (0, last), (-1, last), BRAND),
                 ("LINEBELOW", (0, 0), (-1, 0), 0.6, RULE),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ("TOPPADDING", (0, 0), (-1, -1), 7),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
                 ("LEFTPADDING", (0, 0), (-1, -1), 10),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-                ("TOPPADDING", (0, 2), (-1, 2), 10),
-                ("BOTTOMPADDING", (0, 2), (-1, 2), 10),
+                ("TOPPADDING", (0, last), (-1, last), 10),
+                ("BOTTOMPADDING", (0, last), (-1, last), 10),
             ]
         )
     )
@@ -225,7 +227,7 @@ def _payment_and_terms(details, reference, terms):
     )
     pay = [_p("HOW TO PAY", LABEL), Spacer(1, 4), _p("Bank transfer (EFT or RTGS) to:", SMALL), Spacer(1, 4), bank]
     notes = [_p("TERMS", LABEL), Spacer(1, 4)]
-    for term in terms:
+    for term in filter(None, terms):
         notes += [_p(term, SMALL), Spacer(1, 3)]
     table = Table([[pay, notes]], colWidths=[half, half])
     table.setStyle(
@@ -290,7 +292,7 @@ def invoice_pdf(invoice):
         "Total paid" if paid else "Amount due",
     )
     if paid:
-        story += [Spacer(1, 8), _p(f"Paid on {_day(invoice.paid_at)}, bank reference {invoice.paid_reference}.", BOLD)]
+        story += [Spacer(1, 8), _p(f"Paid on {_day(invoice.paid_at)}: {payment_text(invoice)}.", BOLD)]
     if status == "cancelled":
         story += [Spacer(1, 8), _p(f"This invoice was cancelled: {invoice.cancel_reason}", BOLD)]
     if invoice.efris_fdn:
@@ -299,9 +301,11 @@ def invoice_pdf(invoice):
     terms = [
         f"Payment is due within {details['payment_terms_days']} days of the issue date, by {_day(invoice.due_date)}.",
         f"Please quote {invoice.number} as the payment reference.",
-        f"All amounts are in Uganda Shillings (UGX). VAT is charged at {invoice.vat_percent}%.",
+        "All amounts are in Uganda Shillings (UGX).",
         f"Questions about this invoice: {details['email']}.",
     ]
+    if not paid and status != "cancelled":
+        terms.insert(2, _wht_note(invoice.total, details))
     story += [
         Spacer(1, 22),
         _payment_and_terms(details, invoice.number, terms),
@@ -311,7 +315,19 @@ def invoice_pdf(invoice):
     return _build(story, "INVOICE", invoice.number, details)
 
 
-def proforma_pdf(institution, bill_to, plan, period, description, price, vat_percent, vat_amount):
+def _wht_note(total, details):
+    """Institutions that withhold tax deduct it and send SignConnect the certificate."""
+    percent = details["wht_percent"]
+    if not percent or not total:
+        return ""
+    wht = wht_for(total, percent)
+    return (
+        f"If your institution withholds tax, you may deduct {percent}% withholding tax ({ugx(wht)}) and pay "
+        f"{ugx(total - wht)} by bank transfer. Please send the WHT certificate to {details['email']}."
+    )
+
+
+def proforma_pdf(institution, bill_to, plan, period, description, price):
     """A quote for a plan, so the institution can raise a purchase order. Not numbered, not stored."""
     details = company.company_details()
     facts = [
@@ -323,7 +339,8 @@ def proforma_pdf(institution, bill_to, plan, period, description, price, vat_per
     terms = [
         "This is a quote, not a tax invoice. The invoice is issued when the billing period starts.",
         f"Invoices are due within {details['payment_terms_days']} days of issue, by bank transfer.",
-        f"All amounts are in Uganda Shillings (UGX). VAT is charged at {vat_percent}%.",
+        "All amounts are in Uganda Shillings (UGX).",
+        _wht_note(price, details),
         f"Questions about this quote: {details['email']}.",
     ]
     story = [
@@ -331,7 +348,7 @@ def proforma_pdf(institution, bill_to, plan, period, description, price, vat_per
         Spacer(1, 18),
         _facts(facts),
         Spacer(1, 18),
-        *_lines([(description, 1, price, price)], price, vat_percent, vat_amount, price + vat_amount, "Total"),
+        *_lines([(description, 1, price, price)], price, 0, 0, price, "Total"),
         Spacer(1, 22),
         _payment_and_terms(details, institution.organisation_name, terms),
     ]

@@ -1,7 +1,9 @@
-"""Institution billing, batch 3: limits (never for emergencies), alerts, top-ups and overage."""
+"""Institution billing, pricing v2: calls paused for an unpaid invoice (2 emergency calls allowed), running
+out of included minutes never stops calls, and the low-minutes / renewal reminders."""
 
 from datetime import timedelta
 
+from django.contrib.auth import get_user_model
 from django.core import mail
 from django.test import override_settings
 from django.urls import reverse
@@ -9,32 +11,20 @@ from django.utils import timezone
 from rest_framework import status
 
 from apps.institutions.models import InstitutionAlert
+from apps.notifications.models import Notification
 from apps.service_requests.models import ServiceRequest
 from apps.service_requests.services import create_request
+from apps.service_requests.test_offers import make_user
 
 from . import limits, services
-from .models import BillingAlert, Invoice, SessionCharge, Subscription, TopUp, UsageWindowClose
+from .models import BillingAlert, Invoice, SessionCharge
 from .test_charging import ChargingBase
 
+User = get_user_model()
 EMERGENCY = ServiceRequest.Priority.EMERGENCY
 
 
-def past_due(invoice, days):
-    """A moment `days` days after the invoice's due date, at midday."""
-    return timezone.make_aware(
-        timezone.datetime.combine(invoice.due_date + timedelta(days=days), timezone.datetime.min.time())
-    ) + timedelta(hours=12)
-
-
-@override_settings(
-    BILLING_OVERAGE_RATE_PER_MINUTE=600,
-    BILLING_TOPUP_PACKS="100:55000,500:250000",
-    BILLING_OVERDUE_GRACE_DAYS=14,
-    BILLING_USAGE_WARNING_PERCENT=80,
-    BILLING_REQUIRE_PLAN=False,
-    BILLING_PAYMENT_TERMS_DAYS=14,
-)
-class LimitsBase(ChargingBase):
+class Base(ChargingBase):
     def ask(self, user, *, emergency=False):
         """Ask for an interpreter through the API, as `user`."""
         self.client.force_authenticate(user)
@@ -43,52 +33,67 @@ class LimitsBase(ChargingBase):
             body["priority"] = EMERGENCY
         return self.client.post(reverse("service-request-list-create"), body, format="json")
 
-    def use_minutes(self, minutes, *, ended_at=None):
-        """A finished staff session of `minutes`, ending now (or at `ended_at`)."""
-        request, _ = self.session(self.staff, minutes=minutes)
-        if ended_at:
-            SessionCharge.objects.filter(service_request=request).update(ended_at=ended_at)
-        return request
-
-    def activate(self, subscription=None):
-        """End the trial a minute ago: the subscription is active (its first month started a minute ago),
-        with its first invoice."""
-        subscription = subscription or Subscription.objects.get(institution=self.institution)
-        now = timezone.now()
-        Subscription.objects.filter(pk=subscription.pk).update(
-            trial_ends_at=now - timedelta(minutes=1), current_period_end=now - timedelta(minutes=1)
+    def long_overdue_invoice(self):
+        """An unpaid invoice 15 days past its due date (normal calls paused)."""
+        invoice = services.issue_invoice(self.institution, [("Standard plan", 1, 55_000)])
+        Invoice.objects.filter(pk=invoice.pk).update(
+            status=Invoice.Status.OVERDUE, due_date=timezone.localdate() - timedelta(days=15)
         )
-        services.sweep(now=now)
-        subscription.refresh_from_db()
-        return subscription
+        invoice.refresh_from_db()
+        return invoice
 
 
-class MinutesLimitTests(LimitsBase):
-    def test_used_up_trial_minutes_stop_non_emergency_requests_only(self):
-        self.subscribe()
-        self.use_minutes(60)
-
-        refused = self.ask(self.staff)
-        self.assertEqual(refused.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(refused.data["code"], "minutes_used_up")
-        self.assertIn("Emergency requests still work", refused.data["detail"])
-
-        self.assertEqual(self.ask(self.staff, emergency=True).status_code, status.HTTP_201_CREATED)
-
-    def test_minutes_left_means_requests_go_through(self):
-        self.subscribe()
-        self.use_minutes(59)
+class MinutesNeverStopCallsTests(Base):
+    def test_calls_carry_on_after_the_included_minutes_are_used(self):
+        self.on_plan(self.standard)
+        self.use_up_trial()
+        self.session(self.staff, minutes=110)
+        SessionCharge.objects.filter(trial=False).update(units=200)  # 50 over the 150 included
+        self.assertIsNone(limits.access_problem(self.institution))
         self.assertEqual(self.ask(self.staff).status_code, status.HTTP_201_CREATED)
 
-    def test_an_administrators_own_request_is_limited_too(self):
-        self.subscribe()
-        self.use_minutes(60)
-        self.assertEqual(self.ask(self.admin).data["code"], "minutes_used_up")
 
-    def test_new_bookings_are_refused_but_a_replacement_for_a_booking_is_not(self):
-        self.subscribe()
-        self.use_minutes(60)
+class PausedCallsTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.on_plan()
+        self.invoice = self.long_overdue_invoice()
 
+    def test_overdue_up_to_fourteen_days_still_works(self):
+        Invoice.objects.filter(pk=self.invoice.pk).update(due_date=timezone.localdate() - timedelta(days=14))
+        self.assertEqual(self.ask(self.staff).status_code, status.HTTP_201_CREATED)
+
+    def test_normal_calls_are_paused_with_two_emergency_calls_left(self):
+        refused = self.ask(self.staff)
+        self.assertEqual((refused.status_code, refused.data["code"]), (403, "invoice_overdue"))
+        self.assertEqual(
+            refused.data["detail"],
+            "Calls are paused until your institution's subscription is paid. Only 2 emergency calls can be made "
+            "until then.",
+        )
+
+    def test_only_two_emergency_calls_then_emergencies_are_paused_too(self):
+        other = self.admin  # one open request per person, so two people make the two calls
+        self.assertEqual(self.ask(self.staff, emergency=True).status_code, status.HTTP_201_CREATED)
+        self.assertEqual(self.ask(other, emergency=True).status_code, status.HTTP_201_CREATED)
+
+        third = self.ask(make_staff_member(self.admin), emergency=True)
+        self.assertEqual((third.status_code, third.data["code"]), (403, "emergency_calls_used"))
+        self.assertEqual(limits.emergency_calls_left(self.institution), 0)
+
+    def test_signconnect_admins_are_told_of_an_emergency_while_paused(self):
+        signconnect = make_user(User.Role.ADMIN)
+        self.ask(self.staff, emergency=True)
+        self.assertTrue(Notification.objects.filter(user=signconnect, title__contains="emergency call").exists())
+        self.assertTrue(InstitutionAlert.objects.filter(title="Emergency call while calls are paused").exists())
+
+    def test_paying_lifts_the_pause_and_resets_the_emergency_calls(self):
+        self.ask(self.staff, emergency=True)
+        services.mark_paid(self.invoice, "FT1", self.admin)
+        self.assertIsNone(limits.access_problem(self.institution))
+        self.assertIsNone(limits.emergency_calls_left(self.institution))
+
+    def test_new_bookings_are_paused_but_bookings_made_earlier_are_honoured(self):
         self.client.force_authenticate(self.staff)
         day = timezone.localdate() + timedelta(days=2)
         booking = self.client.post(
@@ -96,177 +101,75 @@ class MinutesLimitTests(LimitsBase):
             {"date": str(day), "time": "10:00", "duration": 30, "session_type": "medical"},
             format="json",
         )
-        self.assertEqual(booking.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(booking.data["code"], "minutes_used_up")
-
-        request, created = create_request(requester=self.staff, check_billing=False)
+        self.assertEqual((booking.status_code, booking.data["code"]), (403, "invoice_overdue"))
+        _, created = create_request(requester=self.staff, check_billing=False)  # a booked session's call
         self.assertTrue(created)
 
-    def test_deaf_users_are_never_limited_by_institution_billing(self):
-        from apps.service_requests.test_offers import make_user
-        from django.contrib.auth import get_user_model
+    def test_the_institution_and_its_staff_are_told_once(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            services.sweep()
+            services.sweep()
+        self.assertEqual(BillingAlert.objects.filter(kind=BillingAlert.Kind.OVERDUE_LIMIT).count(), 1)
+        self.assertTrue(Notification.objects.filter(user=self.staff, title="Calls paused").exists())
+        self.assertTrue(any("calls paused" in m.subject for m in mail.outbox))
 
-        deaf = make_user(get_user_model().Role.DEAF_HOH)
-        self.assertEqual(self.ask(deaf).status_code, status.HTTP_201_CREATED)
-
-    def test_usage_says_why_sessions_are_limited(self):
-        self.subscribe()
-        self.use_minutes(60)
+    def test_usage_says_calls_are_paused_and_how_many_emergency_calls_are_left(self):
         self.client.force_authenticate(self.admin)
         usage = self.client.get(reverse("billing-usage")).data["usage"]
-        self.assertEqual(usage["limited"]["code"], "minutes_used_up")
+        self.assertEqual((usage["limited"]["code"], usage["emergency_calls_left"]), ("invoice_overdue", 2))
+
+    def test_deaf_users_are_never_paused_by_institution_billing(self):
+        deaf = make_user(User.Role.DEAF_HOH)
+        self.assertEqual(self.ask(deaf).status_code, status.HTTP_201_CREATED)
 
 
-class NoPlanTests(LimitsBase):
-    def test_without_a_plan_everything_works_until_the_switch_is_on(self):
-        self.assertEqual(self.ask(self.staff).status_code, status.HTTP_201_CREATED)
-
+class NoPlanTests(Base):
     @override_settings(BILLING_REQUIRE_PLAN=True)
-    def test_with_the_switch_on_only_emergencies_work_without_a_plan(self):
+    def test_with_the_switch_on_and_no_plan_normal_calls_are_paused(self):
+        services.default_plan().__class__.objects.update(is_default=False, is_active=False)  # nothing to fall back on
         refused = self.ask(self.staff)
         self.assertEqual((refused.status_code, refused.data["code"]), (403, "no_plan"))
         self.assertEqual(self.ask(self.staff, emergency=True).status_code, status.HTTP_201_CREATED)
 
 
-class OverdueLimitTests(LimitsBase):
-    def setUp(self):
-        super().setUp()
-        self.subscribe()
-        self.subscription = self.activate()
-        self.invoice = Invoice.objects.get()
-
-    def test_overdue_up_to_the_grace_days_still_works(self):
-        services.sweep(now=past_due(self.invoice, 14))
-        self.assertIsNone(limits.access_problem(self.institution, past_due(self.invoice, 14)))
-
-    def test_long_overdue_means_emergencies_only_until_paid(self):
-        later = past_due(self.invoice, 15)
-        counts = services.sweep(now=later)
-        self.assertEqual(counts["overdue_limited"], 1)
-        self.assertEqual(limits.access_problem(self.institution, later).code, "invoice_overdue")
-        self.assertTrue(InstitutionAlert.objects.filter(title__startswith="Only emergency").exists())
-        services.sweep(now=later + timedelta(minutes=1))
-        self.assertEqual(BillingAlert.objects.filter(kind=BillingAlert.Kind.OVERDUE_LIMIT).count(), 1)
-
-        services.mark_paid(self.invoice, "FT1", self.admin)
-        self.assertIsNone(limits.access_problem(self.institution, later))
-
-
-class AlertTests(LimitsBase):
-    def test_eighty_percent_then_all_used_each_once(self):
-        self.subscribe()
+class ReminderTests(Base):
+    def test_fifty_minutes_left_tells_the_admins_and_the_staff_once(self):
+        self.on_plan(self.standard)
+        self.use_up_trial()
         with self.captureOnCommitCallbacks(execute=True):
-            self.use_minutes(50)  # 83% of 60
+            self.session(self.staff, minutes=100)  # 50 of 150 left
         with self.captureOnCommitCallbacks(execute=True):
-            self.use_minutes(1)  # still over 80%: not again
-        self.assertEqual(InstitutionAlert.objects.filter(title="80% of minutes used").count(), 1)
-        self.assertTrue(any("80%" in m.subject for m in mail.outbox))
+            self.session(self.staff, minutes=5)  # not again this month
 
+        alerts = InstitutionAlert.objects.filter(title="Only 50 minutes left this month")
+        self.assertEqual(alerts.count(), 1)
+        self.assertIn("Please renew your minutes to keep the service running", alerts.get().message)
+        self.assertIn("Your Standard plan renews on", alerts.get().message)
+        staff_notice = Notification.objects.get(user=self.staff, title="Minutes running low")
+        self.assertNotIn("UGX", staff_notice.body)  # staff never see prices
+        self.assertTrue(any(m.subject == "Only 50 minutes left this month" for m in mail.outbox))
+
+    def test_no_minute_warning_on_starter(self):
+        self.on_plan()
+        self.use_up_trial()
+        self.session(self.staff, minutes=100)
+        self.assertFalse(BillingAlert.objects.filter(kind=BillingAlert.Kind.LOW_MINUTES).exists())
+
+    def test_a_week_before_a_plan_with_a_fee_renews(self):
+        subscription = self.on_plan(self.premium)
+        a_week_before = subscription.current_period_end - timedelta(days=7)
         with self.captureOnCommitCallbacks(execute=True):
-            self.use_minutes(9)  # 60 of 60
-        self.assertEqual(InstitutionAlert.objects.filter(title="All minutes used").count(), 1)
-        self.assertTrue(any(m.subject == "Your SignConnect minutes are used up" for m in mail.outbox))
+            self.assertEqual(services.sweep(now=a_week_before)["renewal_reminders"], 1)
+            self.assertEqual(services.sweep(now=a_week_before + timedelta(hours=1))["renewal_reminders"], 0)
+        self.assertTrue(InstitutionAlert.objects.filter(title__startswith="Your Premium plan renews on").exists())
+
+    def test_no_renewal_reminder_without_a_fee(self):
+        subscription = self.on_plan()
+        counts = services.sweep(now=subscription.current_period_end - timedelta(days=6))
+        self.assertEqual(counts["renewal_reminders"], 0)
 
 
-class TopUpTests(LimitsBase):
-    def buy(self, minutes=100):
-        self.client.force_authenticate(self.admin)
-        return self.client.post(reverse("billing-topups"), {"minutes": minutes}, format="json")
+def make_staff_member(admin):
+    from apps.institutions.test_sessions import make_staff
 
-    def test_no_top_ups_during_the_trial(self):
-        self.subscribe()
-        self.assertEqual(self.client.get(reverse("billing-topups")).data["available"], False)
-        self.assertIn("free trial", self.buy().data["detail"])
-
-    def test_buying_adds_minutes_at_once_and_issues_an_invoice(self):
-        self.subscribe()
-        subscription = self.activate()
-        self.use_minutes(5)
-        SessionCharge.objects.update(minutes=1000)  # the month's 1,000 plan minutes are used up
-        self.assertEqual(self.ask(self.staff).data["code"], "minutes_used_up")
-
-        response = self.buy(100)
-
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        invoice = Invoice.objects.get(kind=Invoice.Kind.TOPUP)
-        self.assertEqual((invoice.subtotal, invoice.total), (55_000, 64_900))
-        self.assertEqual(TopUp.objects.get().valid_until, subscription.current_period_end)
-        self.assertEqual(self.ask(self.staff).status_code, status.HTTP_201_CREATED)
-        self.client.force_authenticate(self.admin)
-        usage = self.client.get(reverse("billing-usage")).data["usage"]
-        self.assertEqual((usage["plan_minutes"], usage["topup_minutes"], usage["allowance"]), (1000, 100, 1100))
-
-    def test_only_the_packs_on_offer(self):
-        self.subscribe()
-        self.activate()
-        self.assertEqual(self.buy(42).status_code, status.HTTP_400_BAD_REQUEST)
-
-    def test_staff_cannot_buy(self):
-        self.subscribe()
-        self.activate()
-        self.client.force_authenticate(self.staff)
-        response = self.client.post(reverse("billing-topups"), {"minutes": 100}, format="json")
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-
-
-class OverageTests(LimitsBase):
-    def setUp(self):
-        super().setUp()
-        self.subscribe()
-        self.subscription = self.activate()
-        self.start, self.end = self.subscription.current_period_start, self.subscription.current_period_end
-
-    def close_month(self):
-        return services.sweep(now=self.end + timedelta(minutes=1))
-
-    def test_minutes_over_the_plan_are_invoiced_when_the_month_closes(self):
-        self.use_minutes(120, ended_at=self.start + timedelta(days=1))
-        SessionCharge.objects.update(minutes=1045)  # 45 over the 1,000 plan minutes
-
-        counts = self.close_month()
-
-        self.assertEqual(counts["months_closed"], 1)
-        close = UsageWindowClose.objects.get()
-        self.assertEqual((close.used, close.overage), (1045, 45))
-        invoice = close.invoice
-        self.assertEqual(invoice.kind, Invoice.Kind.OVERAGE)
-        self.assertEqual(invoice.subtotal, 45 * 600)
-        self.close_month()  # once only
-        self.assertEqual(Invoice.objects.filter(kind=Invoice.Kind.OVERAGE).count(), 1)
-
-    def test_top_up_minutes_are_used_before_overage(self):
-        limits.buy_topup(self.subscription, 100, self.admin, now=self.start + timedelta(days=1))
-        self.use_minutes(5, ended_at=self.start + timedelta(days=2))
-        SessionCharge.objects.update(minutes=1130)  # 130 over: 100 from the top-up, 30 overage
-
-        self.close_month()
-
-        close = UsageWindowClose.objects.get()
-        self.assertEqual((close.topup_used, close.overage), (100, 30))
-        self.assertEqual(close.invoice.subtotal, 30 * 600)
-
-    def test_no_overage_no_invoice(self):
-        self.use_minutes(10, ended_at=self.start + timedelta(days=1))
-        self.close_month()
-        self.assertIsNone(UsageWindowClose.objects.get().invoice)
-        self.assertFalse(Invoice.objects.filter(kind=Invoice.Kind.OVERAGE).exists())
-
-    def test_the_trial_is_never_charged_for_overage(self):
-        self.assertFalse(UsageWindowClose.objects.exists())  # the trial closed without a window
-
-    def test_an_annual_plans_months_close_one_by_one(self):
-        Subscription.objects.filter(pk=self.subscription.pk).update(
-            billing_period="annual", current_period_end=services.add_months(self.start, 12)
-        )
-        services.sweep(now=services.add_months(self.start, 3) + timedelta(hours=1))
-        self.assertEqual(UsageWindowClose.objects.count(), 3)
-        self.subscription.refresh_from_db()
-        self.assertEqual(self.subscription.usage_closed_until, services.add_months(self.start, 3))
-
-    def test_a_cancelled_subscription_closes_its_last_month(self):
-        services.cancel(self.subscription, self.admin)
-        self.use_minutes(10, ended_at=self.start + timedelta(days=1))
-        SessionCharge.objects.update(minutes=1010)
-        self.close_month()
-        self.assertEqual(UsageWindowClose.objects.get().overage, 10)
-        self.assertEqual(Subscription.objects.get().status, Subscription.Status.CANCELLED)
+    return make_staff(admin, name="Nurse Akello")

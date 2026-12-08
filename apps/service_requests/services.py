@@ -232,6 +232,10 @@ def create_request(
         from apps.institutions.alerts import emergency_request_started
 
         emergency_request_started(service_request)
+        # Institution billing: an emergency call while calls are paused for an unpaid invoice is flagged.
+        from apps.billing.limits import emergency_started_safely
+
+        emergency_started_safely(service_request)
     return service_request, True
 
 

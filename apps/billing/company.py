@@ -45,7 +45,7 @@ def company_details():
         "address": settings.SIGNCONNECT_ADDRESS,
         "email": getattr(settings, "SIGNCONNECT_BILLING_EMAIL", "") or PLACEHOLDER_EMAIL,
         "phone": getattr(settings, "SIGNCONNECT_PHONE", "") or PLACEHOLDER_PHONE,
-        "vat_percent": settings.BILLING_VAT_PERCENT,
+        "wht_percent": settings.BILLING_WHT_PERCENT,
         "payment_terms_days": settings.BILLING_PAYMENT_TERMS_DAYS,
         "bank": [(label, getattr(settings, setting, "") or placeholder) for setting, label, placeholder in BANK_FIELDS],
         "placeholder": is_placeholder(),

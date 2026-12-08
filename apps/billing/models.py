@@ -2,7 +2,8 @@
 
 Institutions pay by invoice and bank transfer: SignConnect issues its own numbered invoices, an
 administrator marks them paid once the money is in the bank. Amounts are whole Ugandan shillings.
-Plan prices are VAT-exclusive; VAT is added on the invoice.
+SignConnect is not VAT registered, so no VAT is charged (invoices from before keep theirs). An institution
+may withhold tax (BILLING_WHT_PERCENT) and send a WHT certificate; the invoice is still paid in full.
 
 Billing never refuses an emergency session: see services.py.
 """
@@ -20,15 +21,27 @@ class BillingPeriod(models.TextChoices):
 class Plan(models.Model):
     """A subscription plan an institution can choose. Set up by SignConnect administrators.
 
+    Pricing v2 (the client's package pricing): a monthly fee (0 for pay as you go), minutes included
+    each month, and a price per minute for every minute beyond them. Calls over two hours count double
+    (two interpreters). One plan is the default: every approved institution starts on it.
+
     Changing or retiring a plan never changes what an institution already signed up for: a
-    subscription keeps a copy of the price and minutes it started with.
+    subscription keeps a copy of the price, minutes and rate it started with.
     """
 
     name = models.CharField(max_length=60, unique=True)
     description = models.CharField(max_length=200, blank=True, default="")
-    minutes_per_month = models.PositiveIntegerField()
-    monthly_price = models.PositiveBigIntegerField(help_text="Whole UGX per month, VAT-exclusive.")
-    annual_price = models.PositiveBigIntegerField(help_text="Whole UGX per year, VAT-exclusive.")
+    minutes_per_month = models.PositiveIntegerField(help_text="Minutes included each month (0: pay as you go).")
+    monthly_price = models.PositiveBigIntegerField(help_text="Whole UGX per month, VAT-exclusive (0: no fee).")
+    # Yearly billing was dropped in pricing v2; kept so old records still read.
+    annual_price = models.PositiveBigIntegerField(default=0, help_text="Not used (monthly billing only).")
+    rate_per_minute = models.PositiveIntegerField(
+        default=0, help_text="Whole UGX per minute beyond the included minutes, VAT-exclusive."
+    )
+    features = models.JSONField(default=list, blank=True, help_text="Short lines shown on the plan card.")
+    is_default = models.BooleanField(
+        default=False, help_text="Every approved institution starts on this plan (only one)."
+    )
     is_active = models.BooleanField(default=True, help_text="Retired plans cannot be chosen any more.")
     sort_order = models.PositiveSmallIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -68,6 +81,7 @@ class Subscription(models.Model):
     # A copy of what was agreed, so later price changes do not alter it.
     minutes_per_month = models.PositiveIntegerField()
     price = models.PositiveBigIntegerField(help_text="Whole UGX per billing period, VAT-exclusive.")
+    rate_per_minute = models.PositiveIntegerField(default=0, help_text="Whole UGX per minute beyond the included.")
     trial_ends_at = models.DateTimeField(null=True, blank=True)
     current_period_start = models.DateTimeField()
     current_period_end = models.DateTimeField()
@@ -136,8 +150,8 @@ class Invoice(models.Model):
 
     class Kind(models.TextChoices):
         PLAN = "plan", "Plan"
-        TOPUP = "topup", "Extra minutes"
-        OVERAGE = "overage", "Minutes over the plan"
+        TOPUP = "topup", "Extra minutes"  # batch 3 packs, no longer sold
+        OVERAGE = "overage", "Minutes used"
 
     number = models.CharField(max_length=24, unique=True)
     kind = models.CharField(max_length=10, choices=Kind.choices, default=Kind.PLAN)
@@ -153,8 +167,9 @@ class Invoice(models.Model):
     issued_at = models.DateTimeField()
     due_date = models.DateField()
     subtotal = models.PositiveBigIntegerField()
-    vat_percent = models.PositiveSmallIntegerField()
-    vat_amount = models.PositiveBigIntegerField()
+    # No VAT is charged (SignConnect is not VAT registered): 0 on new invoices, kept for older ones.
+    vat_percent = models.PositiveSmallIntegerField(default=0)
+    vat_amount = models.PositiveBigIntegerField(default=0)
     total = models.PositiveBigIntegerField()
     bill_to_name = models.CharField(max_length=200)
     bill_to_email = models.EmailField(blank=True, default="")
@@ -162,6 +177,12 @@ class Invoice(models.Model):
     bill_to_tin = models.CharField(max_length=20, blank=True, default="")
     paid_at = models.DateTimeField(null=True, blank=True)
     paid_reference = models.CharField(max_length=100, blank=True, default="", help_text="The bank reference.")
+    # How it was paid: by bank transfer, plus any withholding tax the institution paid to URA for us.
+    amount_received = models.PositiveBigIntegerField(default=0, help_text="Received by bank transfer.")
+    wht_amount = models.PositiveBigIntegerField(default=0, help_text="Withholding tax deducted by the institution.")
+    wht_certificate = models.CharField(
+        max_length=60, blank=True, default="", help_text="The WHT certificate number (can be added later)."
+    )
     marked_paid_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
     )
@@ -217,8 +238,19 @@ class SessionCharge(models.Model):
     )
     # When the session ended: which usage window (month) its minutes count in.
     ended_at = models.DateTimeField(db_index=True)
-    minutes = models.PositiveIntegerField()
+    minutes = models.PositiveIntegerField(help_text="How long the session lasted.")
     emergency = models.BooleanField(default=False)
+    # Pricing v2. One of the institution's free trial calls: its first free_minutes cost nothing.
+    trial = models.BooleanField(default=False)
+    free_minutes = models.PositiveIntegerField(default=0)
+    # Calls over two hours need two interpreters: every minute counts `multiplier` times.
+    multiplier = models.PositiveSmallIntegerField(default=1)
+    # What counts against the plan: (minutes - free_minutes) x multiplier.
+    units = models.PositiveIntegerField(default=0)
+    # The plan's price per minute when the session ended (for the interpreter's share).
+    plan_rate = models.PositiveIntegerField(default=0)
+    # How many people joined the call (LiveKit counts participant-minutes; kept for cost tracking).
+    participants = models.PositiveSmallIntegerField(default=0)
     interpreter = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+"
     )
@@ -293,9 +325,12 @@ class BillingAlert(models.Model):
     invoice so overdue that only emergencies work), so it is never sent twice."""
 
     class Kind(models.TextChoices):
-        USAGE_80 = "usage_80", "80% of minutes used"
-        USAGE_100 = "usage_100", "All minutes used"
+        USAGE_80 = "usage_80", "80% of minutes used"  # batch 3, replaced by LOW_MINUTES
+        USAGE_100 = "usage_100", "All minutes used"  # batch 3, no longer sent
         OVERDUE_LIMIT = "overdue_limit", "Only emergencies until an overdue invoice is paid"
+        LOW_MINUTES = "low_minutes", "Few included minutes left this month"
+        RENEWAL_REMINDER = "renewal_reminder", "The plan renews in a week"
+        EMERGENCY_WHILE_BLOCKED = "emergency_blocked", "Emergency call while calls are paused"
 
     institution = models.ForeignKey(
         "institutions.InstitutionProfile", on_delete=models.CASCADE, related_name="billing_alerts"

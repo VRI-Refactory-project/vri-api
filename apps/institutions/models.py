@@ -290,3 +290,27 @@ class InstitutionAlert(models.Model):
 
     def __str__(self):
         return f"{self.title} ({self.institution})"
+
+
+class StaffMessage(models.Model):
+    """A staff member's message to their institution's administrators ("Message your administrator").
+
+    Every administrator gets it in the app, on the dashboard and by email; replying to the email goes to
+    the staff member. Kept so SignConnect can see what was said if there is ever a question about it.
+    """
+
+    institution = models.ForeignKey(InstitutionProfile, on_delete=models.CASCADE, related_name="staff_messages")
+    sender = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="staff_messages"
+    )
+    sender_name = models.CharField(max_length=150)
+    sender_email = models.EmailField(blank=True, default="")
+    subject = models.CharField(max_length=150)
+    message = models.TextField(max_length=3000)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return f"{self.sender_name} to {self.institution}: {self.subject}"

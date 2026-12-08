@@ -273,7 +273,7 @@ def code_email_html(
     return _shell(inner, preheader or f"Your SignConnect code is {code}")
 
 
-def send_branded_email(subject, text, html, to_email, to_name="", log=None):
+def send_branded_email(subject, text, html, to_email, to_name="", log=None, reply_to=""):
     """Send one system email. Raises if it could not be sent.
 
     With BREVO_API_KEY set (production and staging) it goes out through Brevo's API. Without
@@ -283,23 +283,21 @@ def send_branded_email(subject, text, html, to_email, to_name="", log=None):
     but no SMTP settings.
 
     `log` is the logger for a Brevo failure (default: this module's), so callers keep their own
-    log names. The key and the message are never logged.
+    log names. The key and the message are never logged. `reply_to`: where replies go (default: the
+    sender), e.g. the staff member who wrote to their administrators.
     """
     from django.conf import settings
-    from django.core.mail import send_mail
+    from django.core.mail import EmailMultiAlternatives
 
     log = log or logger
     brevo_api_key = getattr(settings, "BREVO_API_KEY", "")
 
     if not brevo_api_key:
-        send_mail(
-            subject,
-            text,
-            settings.DEFAULT_FROM_EMAIL,
-            [to_email],
-            fail_silently=False,
-            html_message=html,
+        message = EmailMultiAlternatives(
+            subject, text, settings.DEFAULT_FROM_EMAIL, [to_email], reply_to=[reply_to] if reply_to else None
         )
+        message.attach_alternative(html, "text/html")
+        message.send(fail_silently=False)
         return
 
     # DEFAULT_FROM_EMAIL may look like "Sign Connect <a@b.com>". Brevo's sender.email must be
@@ -317,6 +315,8 @@ def send_branded_email(subject, text, html, to_email, to_name="", log=None):
         "htmlContent": html,
         "textContent": text,
     }
+    if reply_to:
+        payload["replyTo"] = {"email": reply_to}
 
     req = urllib.request.Request(
         "https://api.brevo.com/v3/smtp/email",

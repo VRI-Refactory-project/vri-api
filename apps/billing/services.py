@@ -1,22 +1,29 @@
-"""The billing rules: subscribing, trials, plan changes, cancelling, invoices and the daily sweep.
+"""The billing rules: plans, plan changes, the monthly invoice and the sweep (pricing v2).
 
-- An institution's first subscription starts with a free trial (BILLING_TRIAL_DAYS), once only.
-  Cancelling during the trial ends it at once and nothing is owed (the money-back guarantee).
-- When the trial ends the subscription becomes active and the first invoice is issued.
-- Renewal invoices go out BILLING_RENEWAL_NOTICE_DAYS before a period ends. Invoices are due
-  BILLING_PAYMENT_TERMS_DAYS after they are issued; unpaid ones then become overdue.
-- Cancelling after the trial stops the renewal; the service runs to the end of the period.
-- A plan change during the trial applies at once, later from the next period.
-
-Billing never stands in the way of an emergency: see may_start_session (used once usage is counted).
+Pricing v2 follows the client's package pricing:
+- Every approved institution is on a plan. It starts on the default plan (Starter: no fee, every
+  minute charged), and can move to a plan with a monthly fee and minutes included (Standard, Premium).
+- Every new institution gets BILLING_TRIAL_CALLS free trial calls, each free up to
+  BILLING_TRIAL_CALL_MINUTES (charging.py).
+- Minutes beyond the included ones are charged at the plan's price per minute. Calls over
+  BILLING_LONG_CALL_MINUTES need two interpreters and count BILLING_LONG_CALL_MULTIPLIER times.
+- Billing is monthly. When a month ends, one invoice: the minutes used beyond the included ones (with
+  each long call and the free trial calls listed), and the next month's fee in advance.
+- Upgrading (to a higher fee) starts at once: the month so far is invoiced and a new month starts with
+  the new plan's fee. Downgrading applies from the next month. Cancelling a plan with a fee moves the
+  institution back to the default plan when the month ends: it never loses access.
+- Invoices are paid by bank transfer within BILLING_PAYMENT_TERMS_DAYS. An invoice more than
+  BILLING_OVERDUE_GRACE_DAYS overdue pauses normal calls until it is paid, with a few emergency calls
+  allowed (limits.py).
 """
 
 import calendar
 import logging
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Count, Sum
 from django.utils import timezone
 
 from apps.audit import services as audit
@@ -24,7 +31,17 @@ from apps.audit.models import AuditLog
 from apps.core.emailing import branded_html, send_branded_email
 from apps.notifications.services import create_notification
 
-from .models import BillingDetails, BillingPeriod, Invoice, InvoiceCounter, InvoiceLine, Plan, Subscription
+from .models import (
+    BillingDetails,
+    BillingPeriod,
+    Invoice,
+    InvoiceCounter,
+    InvoiceLine,
+    Plan,
+    SessionCharge,
+    Subscription,
+    UsageWindowClose,
+)
 
 logger = logging.getLogger("apps.billing")
 
@@ -49,14 +66,15 @@ def add_months(moment, months):
     return local.replace(year=year, month=month, day=day)
 
 
-def period_end(start, period):
+def period_end(start, period=BillingPeriod.MONTHLY):
+    """Billing is monthly (pricing v2). The annual length is kept for subscriptions made before it."""
     return add_months(start, 12 if period == BillingPeriod.ANNUAL else 1)
 
 
-def vat_for(subtotal, percent=None):
-    """VAT in whole UGX, rounded half up."""
-    percent = settings.BILLING_VAT_PERCENT if percent is None else percent
-    return (subtotal * percent + 50) // 100
+def wht_for(total, percent=None):
+    """The withholding tax an institution may deduct from an invoice, in whole UGX, rounded half up."""
+    percent = settings.BILLING_WHT_PERCENT if percent is None else percent
+    return (total * percent + 50) // 100
 
 
 def _day(moment):
@@ -67,7 +85,7 @@ def ugx(amount):
     return f"UGX {amount:,}"
 
 
-# --- who is billed -------------------------------------------------------------------------------
+# --- who is billed and told ----------------------------------------------------------------------
 
 
 def billing_email(institution):
@@ -85,15 +103,27 @@ def _bill_to(institution):
     }
 
 
-def _admins(institution):
-    from apps.institutions.models import InstitutionStaff, StaffRole
+def _members(institution, role):
+    from apps.institutions.models import InstitutionStaff
 
     return [
         m.user
         for m in InstitutionStaff.objects.select_related("user").filter(
-            institution=institution, role=StaffRole.ADMIN, is_active=True, revoked_at__isnull=True
+            institution=institution, role=role, is_active=True, revoked_at__isnull=True
         )
     ]
+
+
+def _admins(institution):
+    from apps.institutions.models import StaffRole
+
+    return _members(institution, StaffRole.ADMIN)
+
+
+def _staff(institution):
+    from apps.institutions.models import StaffRole
+
+    return _members(institution, StaffRole.STAFF)
 
 
 def _billing_page():
@@ -119,7 +149,25 @@ def _tell_institution(institution, subject, body, *, button_label="Open Billing"
         logger.exception("billing_email_failed institution=%s subject=%s", institution.pk, subject)
 
 
-# --- subscriptions -------------------------------------------------------------------------------
+def _tell_staff(institution, title, body):
+    """An in-app notice to every staff member (no prices: staff never see billing)."""
+    for user in _staff(institution):
+        create_notification(user=user, title=title, body=body, data={"screen": "home"})
+
+
+# --- plans and subscriptions ---------------------------------------------------------------------
+
+
+def active_plans():
+    return Plan.objects.filter(is_active=True)
+
+
+def default_plan():
+    """The plan every approved institution starts on (Starter, pay as you go)."""
+    return (
+        Plan.objects.filter(is_default=True, is_active=True).first()
+        or Plan.objects.filter(is_active=True, monthly_price=0).order_by("sort_order", "id").first()
+    )
 
 
 def current_subscription(institution):
@@ -131,126 +179,174 @@ def current_subscription(institution):
     )
 
 
-def has_had_trial(institution):
-    return Subscription.objects.filter(institution=institution, trial_ends_at__isnull=False).exists()
+def _copy_plan(subscription, plan):
+    subscription.plan = plan
+    subscription.billing_period = BillingPeriod.MONTHLY
+    subscription.minutes_per_month = plan.minutes_per_month
+    subscription.price = plan.monthly_price
+    subscription.rate_per_minute = plan.rate_per_minute
+
+
+def fee_line(plan_name, minutes, rate, start, end):
+    included = f"{minutes:,} minutes included" if minutes else "no minutes included"
+    return (
+        f"{plan_name} plan, {_day(start)} to {_day(end)}: {included}, then UGX {rate:,} per minute"
+    )
+
+
+def _open(institution, plan, user, now):
+    """A new subscription on `plan`, starting now, for one month. Its fee (if any) is invoiced at once."""
+    subscription = Subscription(
+        institution=institution,
+        status=Status.ACTIVE,
+        current_period_start=now,
+        current_period_end=add_months(now, 1),
+        started_by=user,
+    )
+    _copy_plan(subscription, plan)
+    subscription.save()
+    if subscription.price:
+        issue_invoice(
+            institution,
+            [(fee_line(plan.name, plan.minutes_per_month, plan.rate_per_minute, now, subscription.current_period_end),
+              1, subscription.price)],
+            subscription=subscription,
+            period=(now, subscription.current_period_end),
+            now=now,
+        )
+    return subscription
+
+
+def ensure_default_subscription(institution, now=None):
+    """Put an approved institution with no plan on the default plan. Returns its subscription."""
+    from apps.institutions.models import InstitutionStatus
+
+    now = now or timezone.now()
+    if institution.status != InstitutionStatus.APPROVED:
+        return None
+    plan = default_plan()
+    if plan is None:
+        return current_subscription(institution)
+    with transaction.atomic():
+        list(Subscription.objects.select_for_update().filter(institution=institution))
+        existing = current_subscription(institution)
+        if existing:
+            return existing
+        subscription = _open(institution, plan, None, now)
+        audit.record(
+            AuditLog.Event.SUBSCRIPTION_STARTED,
+            None,
+            details={"institution_id": institution.pk, "plan": plan.name, "default": True},
+        )
+    return subscription
+
+
+def ensure_default_subscriptions(now=None):
+    """The sweep: every approved institution is on a plan (a newly approved one within a minute)."""
+    from apps.institutions.models import InstitutionProfile, InstitutionStatus
+
+    if default_plan() is None:
+        return 0
+    without = InstitutionProfile.objects.filter(status=InstitutionStatus.APPROVED).exclude(
+        subscriptions__status__in=OPEN
+    )
+    started = 0
+    for institution in without:
+        if ensure_default_subscription(institution, now):
+            started += 1
+    return started
 
 
 def subscribe(institution, plan, period, user, *, request=None, now=None):
-    """Start a subscription: a free trial if the institution never had one, otherwise invoiced at once."""
+    """Choose a plan when the institution has none (normally every approved institution has one)."""
     now = now or timezone.now()
-    if period not in BillingPeriod.values:
-        raise BillingError("Choose monthly or annual billing.")
+    if not plan.is_active:
+        raise BillingError("That plan is no longer available.")
     with transaction.atomic():
         # Lock the institution's subscriptions so two clicks cannot start two.
         list(Subscription.objects.select_for_update().filter(institution=institution))
         if current_subscription(institution):
-            raise BillingError("Your institution already has a subscription. Change its plan instead.")
-        if not plan.is_active:
-            raise BillingError("That plan is no longer available.")
-        trial = not has_had_trial(institution)
-        start = now
-        end = now + timedelta(days=settings.BILLING_TRIAL_DAYS) if trial else period_end(now, period)
-        subscription = Subscription.objects.create(
-            institution=institution,
-            plan=plan,
-            billing_period=period,
-            status=Status.TRIAL if trial else Status.ACTIVE,
-            minutes_per_month=plan.minutes_per_month,
-            price=plan.price_for(period),
-            trial_ends_at=end if trial else None,
-            current_period_start=start,
-            current_period_end=end,
-            started_by=user,
-        )
+            raise BillingError("Your institution already has a plan. Change it instead.")
+        subscription = _open(institution, plan, user, now)
         audit.record(
             AuditLog.Event.SUBSCRIPTION_STARTED,
             user,
             request,
-            details={"institution_id": institution.pk, "plan": plan.name, "period": period, "trial": trial},
+            details={"institution_id": institution.pk, "plan": plan.name},
         )
-        if not trial:
-            issue_period_invoice(subscription, start, end, now=now)
     return subscription
 
 
 def change_plan(subscription, plan, period, user, *, request=None, now=None):
-    """During the trial the change applies at once; later it applies from the next period."""
+    """A plan with a higher fee starts at once (the month so far is invoiced, a new month begins); a lower
+    one applies from the next month. Choosing the current plan again undoes a change asked for earlier."""
     now = now or timezone.now()
-    if period not in BillingPeriod.values:
-        raise BillingError("Choose monthly or annual billing.")
     if not plan.is_active:
         raise BillingError("That plan is no longer available.")
     if subscription.status not in OPEN:
         raise BillingError("This subscription has ended.")
     with transaction.atomic():
-        subscription = Subscription.objects.select_for_update().get(pk=subscription.pk)
-        if subscription.status == Status.TRIAL:
-            subscription.plan = plan
-            subscription.billing_period = period
-            subscription.minutes_per_month = plan.minutes_per_month
-            subscription.price = plan.price_for(period)
+        subscription = Subscription.objects.select_for_update().select_related("plan").get(pk=subscription.pk)
+        if plan.pk == subscription.plan_id:
+            if not subscription.next_plan_id:
+                raise BillingError("That is already your plan.")
             subscription.next_plan = None
             subscription.next_billing_period = ""
+            subscription.cancel_at_period_end = False
+            subscription.save()
+            when = "kept"
+        elif plan.monthly_price > subscription.price:
+            _switch_now(subscription, plan, now)
             when = "now"
         else:
             subscription.next_plan = plan
-            subscription.next_billing_period = period
+            subscription.next_billing_period = BillingPeriod.MONTHLY
+            subscription.cancel_at_period_end = False
+            subscription.save()
             when = "next_period"
-        subscription.cancel_at_period_end = False
-        subscription.save()
         audit.record(
             AuditLog.Event.SUBSCRIPTION_CHANGED,
             user,
             request,
-            details={"institution_id": subscription.institution_id, "plan": plan.name, "period": period, "when": when},
+            details={"institution_id": subscription.institution_id, "plan": plan.name, "when": when},
         )
     return subscription
 
 
 def cancel(subscription, user, *, request=None, now=None):
-    """During the trial: ends at once, nothing owed. Later: no renewal; service runs to the period's end."""
-    now = now or timezone.now()
+    """Stop a plan with a monthly fee: the institution moves to the default plan when the month ends."""
     with transaction.atomic():
         subscription = Subscription.objects.select_for_update().get(pk=subscription.pk)
         if subscription.status not in OPEN:
             raise BillingError("This subscription has already ended.")
-        in_trial = subscription.status == Status.TRIAL
-        if in_trial:
-            subscription.status = Status.CANCELLED
-            subscription.cancelled_at = now
-            subscription.current_period_end = now
-        else:
-            subscription.cancel_at_period_end = True
-            subscription.next_plan = None
-            subscription.next_billing_period = ""
-            # A renewal invoice already issued for the period that will not happen is withdrawn.
-            for invoice in subscription.invoices.filter(
-                status__in=UNPAID, period_start__gte=subscription.current_period_end
-            ):
-                _cancel_invoice(invoice, "The subscription was cancelled before this period.", user, now=now)
+        target = default_plan()
+        if not subscription.price or target is None:
+            raise BillingError("This plan has no monthly fee, so there is nothing to cancel.")
+        subscription.cancel_at_period_end = True
+        subscription.next_plan = target
+        subscription.next_billing_period = BillingPeriod.MONTHLY
         subscription.save()
         audit.record(
             AuditLog.Event.SUBSCRIPTION_CANCELLED,
             user,
             request,
-            details={"institution_id": subscription.institution_id, "during_trial": in_trial},
+            details={"institution_id": subscription.institution_id, "moves_to": target.name},
         )
     return subscription
 
 
 def resume(subscription, user, *, request=None, now=None):
-    """Undo a cancellation before the period ends: the subscription renews again as normal.
-
-    A renewal invoice withdrawn by the cancellation is issued again by the next sweep.
-    """
+    """Undo a cancellation before the month ends: the plan carries on."""
     now = now or timezone.now()
     with transaction.atomic():
         subscription = Subscription.objects.select_for_update().get(pk=subscription.pk)
-        if subscription.status not in (Status.ACTIVE, Status.PAST_DUE) or subscription.current_period_end <= now:
+        if subscription.status not in OPEN or subscription.current_period_end <= now:
             raise BillingError("This subscription has already ended.")
         if not subscription.cancel_at_period_end:
             raise BillingError("This subscription is not cancelled.")
         subscription.cancel_at_period_end = False
+        subscription.next_plan = None
+        subscription.next_billing_period = ""
         subscription.save()
         audit.record(
             AuditLog.Event.SUBSCRIPTION_CHANGED,
@@ -262,15 +358,152 @@ def resume(subscription, user, *, request=None, now=None):
 
 
 def may_start_session(institution, *, emergency):
-    """Whether billing lets this institution's staff start a session. An emergency always may.
+    """Whether billing lets this institution's staff start a session now (the rules are in limits.py)."""
+    from .limits import BillingBlocked, ensure_may_start
 
-    The rules (batch 3) are in limits.py; this answers yes or no.
-    """
-    if emergency:
-        return True  # never refused because of billing
-    from .limits import access_problem
+    try:
+        ensure_may_start(institution, emergency=emergency)
+    except BillingBlocked:
+        return False
+    return True
 
-    return access_problem(institution) is None
+
+# --- closing a month: what was used ---------------------------------------------------------------
+
+
+def _local_day(moment):
+    return timezone.localtime(moment).strftime("%d %b").lstrip("0")
+
+
+def usage_lines(subscription, start, end):
+    """The invoice lines for the minutes used between `start` and `end` on this subscription's terms:
+    minutes beyond the included ones at the plan's rate, each long call and the free trial calls listed.
+    Returns (lines, used units, minutes over)."""
+    charges = list(
+        SessionCharge.objects.filter(
+            institution=subscription.institution, ended_at__gte=start, ended_at__lt=end
+        ).order_by("ended_at", "id")
+    )
+    units = sum(c.units for c in charges)
+    included = subscription.minutes_per_month
+    rate = subscription.rate_per_minute
+    extra = max(0, units - included)
+    period = f"{_day(start)} to {_day(end)}"
+    lines = []
+    if extra:
+        if included:
+            lines.append(
+                (f"Extra minutes, {period}: {units:,} used of {included:,} included", extra, rate)
+            )
+        else:
+            lines.append((f"Minutes used, {period}", extra, rate))
+    for charge in charges:
+        if charge.multiplier > 1:
+            lines.append(
+                (
+                    f"Long call on {_local_day(charge.ended_at)} (over "
+                    f"{settings.BILLING_LONG_CALL_MINUTES // 60} hours, {charge.multiplier} interpreters): "
+                    f"{charge.minutes:,} minutes, counted as {charge.units:,}",
+                    1,
+                    0,
+                )
+            )
+    trial = [c for c in charges if c.trial]
+    if trial:
+        free = sum(c.free_minutes for c in trial)
+        lines.append(
+            (
+                f"Free trial calls: {len(trial)} call{'s' if len(trial) != 1 else ''}, "
+                f"{free:,} minutes not charged",
+                1,
+                0,
+            )
+        )
+    return lines, units, extra
+
+
+def _close(subscription, start, end):
+    """Record a closed month once. Returns its usage lines (an empty list if it was closed already)."""
+    if end <= start or UsageWindowClose.objects.filter(subscription=subscription, window_start=start).exists():
+        return []
+    lines, units, extra = usage_lines(subscription, start, end)
+    UsageWindowClose.objects.create(
+        subscription=subscription,
+        window_start=start,
+        window_end=end,
+        plan_minutes=subscription.minutes_per_month,
+        used=units,
+        overage=extra,
+    )
+    return lines
+
+
+def _issue_month_invoice(subscription, lines, *, period, now):
+    """Issue the invoice for a month's usage and/or the next month's fee, unless nothing is owed."""
+    if not any(quantity * unit for _, quantity, unit in lines):
+        return None
+    has_fee = any(description.startswith(f"{subscription.plan.name} plan,") for description, _, _ in lines)
+    invoice = issue_invoice(
+        subscription.institution,
+        lines,
+        subscription=subscription,
+        period=period,
+        now=now,
+        kind=Invoice.Kind.PLAN if has_fee else Invoice.Kind.OVERAGE,
+    )
+    UsageWindowClose.objects.filter(subscription=subscription, invoice__isnull=True, window_end=period[0]).update(
+        invoice=invoice
+    )
+    return invoice
+
+
+def _switch_now(subscription, plan, now):
+    """An upgrade: invoice the month so far on the old terms, then start a new month on `plan`."""
+    old_start = subscription.current_period_start
+    lines = _close(subscription, old_start, now)
+    _copy_plan(subscription, plan)
+    subscription.current_period_start = now
+    subscription.current_period_end = add_months(now, 1)
+    subscription.next_plan = None
+    subscription.next_billing_period = ""
+    subscription.cancel_at_period_end = False
+    subscription.save()
+    if plan.monthly_price:
+        lines = lines + [
+            (fee_line(plan.name, plan.minutes_per_month, plan.rate_per_minute, now, subscription.current_period_end),
+             1, plan.monthly_price)
+        ]
+    _issue_month_invoice(subscription, lines, period=(now, subscription.current_period_end), now=now)
+
+
+def _roll_over(subscription, now):
+    """The month has ended: invoice its usage and the next month's fee, and start the next month."""
+    start, end = subscription.current_period_start, subscription.current_period_end
+    lines = _close(subscription, start, end)
+    if subscription.next_plan_id:
+        _copy_plan(subscription, subscription.next_plan)
+    subscription.next_plan = None
+    subscription.next_billing_period = ""
+    subscription.cancel_at_period_end = False
+    subscription.billing_period = BillingPeriod.MONTHLY
+    subscription.current_period_start = end
+    subscription.current_period_end = add_months(end, 1)
+    subscription.save()
+    if subscription.price:
+        lines = lines + [
+            (
+                fee_line(
+                    subscription.plan.name,
+                    subscription.minutes_per_month,
+                    subscription.rate_per_minute,
+                    end,
+                    subscription.current_period_end,
+                ),
+                1,
+                subscription.price,
+            )
+        ]
+    _issue_month_invoice(subscription, lines, period=(end, subscription.current_period_end), now=now)
 
 
 # --- invoices ------------------------------------------------------------------------------------
@@ -285,12 +518,10 @@ def _next_number(now):
 
 
 def issue_invoice(institution, lines, *, subscription=None, period=(None, None), now=None, kind=Invoice.Kind.PLAN):
-    """Issue an invoice. `lines` are (description, quantity, unit_price) in whole UGX, VAT-exclusive."""
+    """Issue an invoice. `lines` are (description, quantity, unit_price) in whole UGX. No VAT is charged."""
     now = now or timezone.now()
     with transaction.atomic():
         subtotal = sum(quantity * unit_price for _, quantity, unit_price in lines)
-        percent = settings.BILLING_VAT_PERCENT
-        vat = vat_for(subtotal, percent)
         invoice = Invoice.objects.create(
             number=_next_number(now),
             kind=kind,
@@ -301,9 +532,9 @@ def issue_invoice(institution, lines, *, subscription=None, period=(None, None),
             issued_at=now,
             due_date=timezone.localdate(now) + timedelta(days=settings.BILLING_PAYMENT_TERMS_DAYS),
             subtotal=subtotal,
-            vat_percent=percent,
-            vat_amount=vat,
-            total=subtotal + vat,
+            vat_percent=0,
+            vat_amount=0,
+            total=subtotal,
             **_bill_to(institution),
         )
         InvoiceLine.objects.bulk_create(
@@ -318,48 +549,61 @@ def issue_invoice(institution, lines, *, subscription=None, period=(None, None),
     return invoice
 
 
-def period_line(plan_name, period, minutes, start, end):
-    label = "annual" if period == BillingPeriod.ANNUAL else "monthly"
-    return f"{plan_name} plan ({label}), {_day(start)} to {_day(end)}: {minutes:,} minutes per month"
-
-
-def issue_period_invoice(subscription, start, end, *, plan=None, period=None, now=None, notes=()):
-    """The invoice for one billing period. `notes` are information lines at UGX 0 (e.g. minutes used)."""
-    plan = plan or subscription.plan
-    period = period or subscription.billing_period
-    price = plan.price_for(period)
-    return issue_invoice(
-        subscription.institution,
-        [(period_line(plan.name, period, plan.minutes_per_month, start, end), 1, price)]
-        + [(note, 1, 0) for note in notes],
-        subscription=subscription,
-        period=(start, end),
-        now=now,
-    )
-
-
 def _tell_invoice_issued(invoice):
     body = (
-        f"Hello,\n\nInvoice {invoice.number} for {invoice.bill_to_name} is ready: {ugx(invoice.total)} "
-        f"including VAT, due by {invoice.due_date:%d %b %Y}.\n\n"
+        f"Hello,\n\nInvoice {invoice.number} for {invoice.bill_to_name} is ready: {ugx(invoice.total)}, "
+        f"due by {invoice.due_date:%d %b %Y}.\n\n"
         "Please pay by bank transfer and quote the invoice number as the payment reference. The bank "
         "details are on the invoice, which you can download from Billing in SignConnect.\n"
     )
     _tell_institution(invoice.institution, f"SignConnect invoice {invoice.number}", body, button_label="View invoice")
 
 
-def mark_paid(invoice, reference, user, *, request=None, now=None):
+def payment_text(invoice):
+    """How an invoice was paid, in words (the receipt and the PDF)."""
+    text = f"{ugx(invoice.amount_received)} by bank transfer (reference {invoice.paid_reference})"
+    if invoice.wht_amount:
+        certificate = (
+            f"certificate {invoice.wht_certificate}" if invoice.wht_certificate else "certificate still to come"
+        )
+        text += f" + {ugx(invoice.wht_amount)} withholding tax ({certificate})"
+    return text
+
+
+def mark_paid(invoice, reference, user, *, amount_received=None, wht_amount=0, wht_certificate="",
+              paid_on=None, request=None, now=None):
+    """The payment is in: by bank transfer, plus any withholding tax the institution deducted (paid to URA
+    for SignConnect). Together they must make the invoice's total. The WHT certificate can come later.
+    `paid_on`: the day the money arrived (default today; payments are often recorded a day or two later)."""
     now = now or timezone.now()
+    if paid_on is not None:
+        today = timezone.localdate(now)
+        if paid_on > today:
+            raise BillingError("The payment date cannot be in the future.")
+        if paid_on < timezone.localdate(invoice.issued_at):
+            raise BillingError("The payment date cannot be before the invoice was issued.")
+        if paid_on != today:
+            now = timezone.make_aware(datetime.combine(paid_on, time(12, 0)))
     reference = (reference or "").strip()
+    wht_certificate = (wht_certificate or "").strip()
     if not reference:
         raise BillingError("Enter the bank reference of the payment.")
     with transaction.atomic():
         invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
         if invoice.status not in UNPAID:
             raise BillingError(f"This invoice is {invoice.get_status_display().lower()}.")
+        wht_amount = int(wht_amount or 0)
+        received = invoice.total - wht_amount if amount_received is None else int(amount_received)
+        if wht_amount < 0 or received < 0 or received + wht_amount != invoice.total:
+            raise BillingError(
+                f"The bank payment and the withholding tax must add up to the invoice total, {ugx(invoice.total)}."
+            )
         invoice.status = Invoice.Status.PAID
         invoice.paid_at = now
         invoice.paid_reference = reference
+        invoice.amount_received = received
+        invoice.wht_amount = wht_amount
+        invoice.wht_certificate = wht_certificate if wht_amount else ""
         invoice.marked_paid_by = user
         invoice.save()
         subscription = invoice.subscription
@@ -374,14 +618,44 @@ def mark_paid(invoice, reference, user, *, request=None, now=None):
             AuditLog.Event.INVOICE_PAID,
             user,
             request,
-            details={"invoice": invoice.number, "reference": reference, "total": invoice.total},
+            details={
+                "invoice": invoice.number,
+                "reference": reference,
+                "total": invoice.total,
+                "received": received,
+                "wht": wht_amount,
+            },
+        )
+    more = ""
+    if invoice.wht_amount and not invoice.wht_certificate:
+        more = (
+            f"\n\nPlease send us the withholding tax certificate for {ugx(invoice.wht_amount)} when you have "
+            f"it, quoting {invoice.number}."
         )
     body = (
-        f"Hello,\n\nThank you: we have received {ugx(invoice.total)} for invoice {invoice.number} "
-        f"(bank reference {reference}).\n\nThis email is your receipt.\n"
+        f"Hello,\n\nThank you: invoice {invoice.number} ({ugx(invoice.total)}) is paid: {payment_text(invoice)}."
+        f"{more}\n\nThis email is your receipt.\n"
     )
     subject = f"Payment received for {invoice.number}"
     transaction.on_commit(lambda: _tell_institution(invoice.institution, subject, body))
+    return invoice
+
+
+def record_wht_certificate(invoice, certificate, user, *, request=None):
+    """Add (or correct) the WHT certificate number of a paid invoice, once it arrives."""
+    certificate = (certificate or "").strip()
+    if not certificate:
+        raise BillingError("Enter the WHT certificate number.")
+    if invoice.status != Invoice.Status.PAID or not invoice.wht_amount:
+        raise BillingError("Only a paid invoice with withholding tax has a WHT certificate.")
+    invoice.wht_certificate = certificate
+    invoice.save(update_fields=["wht_certificate"])
+    audit.record(
+        AuditLog.Event.INVOICE_WHT_CERTIFICATE,
+        user,
+        request,
+        details={"invoice": invoice.number, "certificate": certificate},
+    )
     return invoice
 
 
@@ -422,88 +696,35 @@ def cancel_invoice(invoice, reason, user, *, request=None, now=None):
 # --- the sweep (every minute, from dispatch_requests) --------------------------------------------
 
 
-def _start_next_period(subscription, now):
-    """Roll a subscription into its next period, applying a plan change asked for earlier."""
-    if subscription.next_plan_id:
-        plan, period = subscription.next_plan, subscription.next_billing_period
-        subscription.plan = plan
-        subscription.billing_period = period
-        subscription.minutes_per_month = plan.minutes_per_month
-        subscription.price = plan.price_for(period)
-        subscription.next_plan = None
-        subscription.next_billing_period = ""
-    start = subscription.current_period_end
-    subscription.current_period_start = start
-    subscription.current_period_end = period_end(start, subscription.billing_period)
-
-
 def sweep(now=None):
-    """End trials, issue renewal invoices, roll periods over, mark unpaid invoices overdue. Safe to repeat."""
+    """Keep billing up to date. Safe to repeat: everything happens once.
+
+    1. Every approved institution is on a plan (the default plan for a newly approved one).
+    2. Months that have ended: one invoice (usage + the next month's fee) and the next month starts.
+    3. Unpaid invoices past their due date become overdue (the institution is told).
+    4. Reminders and pauses (limits.py): the plan renews in a week; an invoice so overdue that normal
+       calls are paused.
+    """
+    from .limits import alert_long_overdue, renewal_reminders
+
     now = now or timezone.now()
-    counts = {"trials_ended": 0, "renewals_issued": 0, "periods_started": 0, "ended": 0, "overdue": 0}
+    counts = {"plans_started": ensure_default_subscriptions(now), "months_closed": 0, "overdue": 0}
 
-    # 1. Trials that have run out: active, and the first invoice.
-    for pk in Subscription.objects.filter(status=Status.TRIAL, trial_ends_at__lte=now).values_list("pk", flat=True):
-        with transaction.atomic():
-            sub = Subscription.objects.select_for_update(of=("self",)).select_related("plan", "institution").get(pk=pk)
-            if sub.status != Status.TRIAL:
-                continue
-            if sub.cancel_at_period_end:
-                sub.status, sub.cancelled_at = Status.CANCELLED, now
-                sub.save()
-                counts["ended"] += 1
-                continue
-            _start_next_period(sub, now)
-            sub.status = Status.ACTIVE
-            sub.save()
-            issue_period_invoice(sub, sub.current_period_start, sub.current_period_end, now=now)
-            counts["trials_ended"] += 1
-
-    # 2. Renewal invoices, a few days before the period ends (once per period).
-    notice = timedelta(days=settings.BILLING_RENEWAL_NOTICE_DAYS)
-    due_soon = Subscription.objects.filter(
-        status__in=(Status.ACTIVE, Status.PAST_DUE), cancel_at_period_end=False, current_period_end__lte=now + notice
-    )
-    for pk in due_soon.values_list("pk", flat=True):
-        with transaction.atomic():
-            sub = Subscription.objects.select_for_update(of=("self",)).select_related("plan", "next_plan").get(pk=pk)
-            start = sub.current_period_end
-            if sub.cancel_at_period_end or sub.invoices.filter(period_start=start).exclude(
-                status=Invoice.Status.CANCELLED
-            ).exists():
-                continue
-            plan = sub.next_plan or sub.plan
-            period = sub.next_billing_period or sub.billing_period
-            from .charging import usage_line  # charging builds on this module
-
-            issue_period_invoice(
-                sub, start, period_end(start, period), plan=plan, period=period, now=now,
-                notes=[usage_line(sub, now)],
-            )
-            counts["renewals_issued"] += 1
-
-    # 2b. Months that have ended: top-up minutes used and overage worked out, overage invoiced (batch 3).
-    #     Before the periods roll over, so the last month of a period is closed on the right plan.
-    from .limits import alert_long_overdue, close_finished_windows
-
-    counts["months_closed"] = close_finished_windows(now)
-
-    # 3. Periods that have ended: the next one starts, or the subscription ends if it was cancelled.
-    ended = Subscription.objects.filter(status__in=(Status.ACTIVE, Status.PAST_DUE), current_period_end__lte=now)
+    ended = Subscription.objects.filter(status__in=OPEN, current_period_end__lte=now)
     for pk in ended.values_list("pk", flat=True):
         with transaction.atomic():
-            sub = Subscription.objects.select_for_update(of=("self",)).select_related("next_plan").get(pk=pk)
-            if sub.current_period_end > now or sub.status not in (Status.ACTIVE, Status.PAST_DUE):
+            sub = (
+                Subscription.objects.select_for_update(of=("self",))
+                .select_related("plan", "next_plan", "institution")
+                .get(pk=pk)
+            )
+            if sub.current_period_end > now or sub.status not in OPEN:
                 continue
-            if sub.cancel_at_period_end:
-                sub.status, sub.cancelled_at = Status.CANCELLED, now
-                counts["ended"] += 1
-            else:
-                _start_next_period(sub, now)
-                counts["periods_started"] += 1
-            sub.save()
+            if sub.status == Status.TRIAL:  # made before pricing v2: carries on as active
+                sub.status = Status.ACTIVE
+            _roll_over(sub, now)
+            counts["months_closed"] += 1
 
-    # 4. Unpaid invoices past their due date.
     today = timezone.localdate(now)
     for pk in Invoice.objects.filter(status=Invoice.Status.ISSUED, due_date__lt=today).values_list("pk", flat=True):
         with transaction.atomic():
@@ -524,8 +745,9 @@ def sweep(now=None):
             body = (
                 f"Hello,\n\nInvoice {invoice.number} ({ugx(invoice.total)}) was due on "
                 f"{invoice.due_date:%d %b %Y} and has not been paid yet.\n\n"
-                "Please pay by bank transfer, quoting the invoice number. Emergency sessions always stay "
-                "available. If you have already paid, you can ignore this email.\n"
+                "Please pay by bank transfer, quoting the invoice number. If it is still unpaid "
+                f"{settings.BILLING_OVERDUE_GRACE_DAYS} days after the due date, normal calls are paused until "
+                "it is paid. If you have already paid, you can ignore this email.\n"
             )
             transaction.on_commit(
                 lambda inst=invoice.institution, b=body, n=invoice.number: _tell_institution(
@@ -534,10 +756,24 @@ def sweep(now=None):
             )
             counts["overdue"] += 1
 
-    # 5. Invoices so overdue that only emergencies work now: tell the institution, once per invoice.
-    counts["overdue_limited"] = alert_long_overdue(now)
+    counts["calls_paused"] = alert_long_overdue(now)
+    counts["renewal_reminders"] = renewal_reminders(now)
     return counts
 
 
-def active_plans():
-    return Plan.objects.filter(is_active=True)
+def start_of_day(day):
+    """The first moment of a local date."""
+    return timezone.make_aware(datetime.combine(day, time.min))
+
+
+def charges_between(institution, start, end):
+    """The session charges counted between two moments (for usage)."""
+    return SessionCharge.objects.filter(institution=institution, ended_at__gte=start, ended_at__lt=end)
+
+
+def units_between(institution, start, end):
+    return charges_between(institution, start, end).aggregate(total=Sum("units"))["total"] or 0
+
+
+def trial_calls_used(institution):
+    return SessionCharge.objects.filter(institution=institution, trial=True).aggregate(n=Count("id"))["n"] or 0

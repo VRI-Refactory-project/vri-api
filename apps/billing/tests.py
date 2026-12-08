@@ -1,4 +1,4 @@
-"""Institution billing, batch 1: plans, subscriptions with a free trial, invoices and the sweep."""
+"""Institution billing: plans, plan changes, the monthly invoice, invoice administration and PDFs (pricing v2)."""
 
 from datetime import timedelta
 
@@ -8,20 +8,18 @@ from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.test import APITestCase
 
 from apps.audit.models import AuditLog
 from apps.institutions.models import InstitutionStatus
-from apps.institutions.test_sessions import make_staff
 from apps.institutions.test_staff import make_institution
 from apps.service_requests.test_offers import make_user
 
 from . import company, pdf, services
-from .models import BillingDetails, BillingPeriod, Invoice, Plan, Subscription
+from .models import BillingDetails, Invoice, Plan, SessionCharge, Subscription
+from .test_charging import ChargingBase
 
 User = get_user_model()
 Status = Subscription.Status
-MONTHLY, ANNUAL = BillingPeriod.MONTHLY, BillingPeriod.ANNUAL
 REAL_COMPANY = dict(
     SIGNCONNECT_TIN="1012345678",
     SIGNCONNECT_BANK_NAME="Demo Bank",
@@ -34,34 +32,35 @@ REAL_COMPANY = dict(
 )
 
 
-@override_settings(
-    BILLING_TRIAL_DAYS=7,
-    BILLING_PAYMENT_TERMS_DAYS=14,
-    BILLING_RENEWAL_NOTICE_DAYS=5,
-    BILLING_VAT_PERCENT=18,
-    FRONTEND_URL="https://web.test",
-)
-class BillingBase(APITestCase):
+class BillingBase(ChargingBase):
     def setUp(self):
-        self.admin = make_institution("0700001000", "Mulago Hospital")
-        self.institution = self.admin.institution_staff.institution
-        self.staff = make_staff(self.admin)
-        self.plan = Plan.objects.get(name="Standard")  # one of the placeholder plans
+        super().setUp()
         self.client.force_authenticate(self.admin)
 
-    def subscribe(self, plan=None, period=MONTHLY):
+    def change(self, plan):
         return self.client.post(
-            reverse("billing-subscription"), {"plan": (plan or self.plan).pk, "billing_period": period}, format="json"
+            reverse("billing-subscription-change"), {"plan": plan.pk, "billing_period": "monthly"}, format="json"
         )
 
     def sub(self):
         return Subscription.objects.get(institution=self.institution, status__in=services.OPEN)
 
+    def lines(self, invoice):
+        return [(line.description, line.quantity, line.unit_price, line.amount) for line in invoice.lines.all()]
+
 
 class PlanTests(BillingBase):
-    def test_the_placeholder_plans_are_there(self):
-        names = [p["name"] for p in self.client.get(reverse("billing-plans")).data]
-        self.assertEqual(names, ["Starter", "Standard", "Premium"])
+    def test_the_package_plans(self):
+        plans = {p["name"]: p for p in self.client.get(reverse("billing-plans")).data}
+        self.assertEqual(list(plans), ["Starter", "Standard", "Premium"])
+        figures = {
+            name: (p["monthly_price"], p["minutes_per_month"], p["rate_per_minute"]) for name, p in plans.items()
+        }
+        self.assertEqual(
+            figures, {"Starter": (0, 0, 400), "Standard": (55_000, 150, 350), "Premium": (150_000, 500, 300)}
+        )
+        self.assertTrue(plans["Starter"]["is_default"])
+        self.assertIn("Support 24/7", plans["Premium"]["features"])
 
     def test_retired_plans_are_not_offered(self):
         Plan.objects.filter(name="Premium").update(is_active=False)
@@ -72,15 +71,29 @@ class PlanTests(BillingBase):
         self.client.force_authenticate(make_user(User.Role.ADMIN))
         created = self.client.post(
             reverse("billing-admin-plans"),
-            {"name": "Clinic", "minutes_per_month": 500, "monthly_price": 200000, "annual_price": 2000000},
+            {
+                "name": "Clinic",
+                "minutes_per_month": 300,
+                "monthly_price": 100_000,
+                "rate_per_minute": 320,
+                "features": ["300 minutes included", "  "],
+            },
             format="json",
         )
         self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.data)
+        self.assertEqual(created.data["features"], ["300 minutes included"])
         changed = self.client.patch(
-            reverse("billing-admin-plan", args=[created.data["id"]]), {"monthly_price": 180000}, format="json"
+            reverse("billing-admin-plan", args=[created.data["id"]]), {"rate_per_minute": 310}, format="json"
         )
-        self.assertEqual(changed.data["monthly_price"], 180000)
+        self.assertEqual(changed.data["rate_per_minute"], 310)
         self.assertEqual(AuditLog.objects.filter(event=AuditLog.Event.PLAN_SAVED).count(), 2)
+
+    def test_a_plan_needs_a_price_per_minute(self):
+        self.client.force_authenticate(make_user(User.Role.ADMIN))
+        response = self.client.post(
+            reverse("billing-admin-plans"), {"name": "Free", "minutes_per_month": 0, "monthly_price": 0}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_institutions_cannot_edit_plans(self):
         response = self.client.post(reverse("billing-admin-plans"), {"name": "Free"}, format="json")
@@ -100,15 +113,14 @@ class AccessTests(BillingBase):
             self.client.force_authenticate(make_user(role))
             self.assertEqual(self.client.get(reverse("billing-subscription")).status_code, 403)
 
-    def test_a_pending_institution_cannot_subscribe(self):
+    def test_a_pending_institution_has_no_billing(self):
         pending = make_institution("0700001001", "New Clinic", status=InstitutionStatus.PENDING)
         self.client.force_authenticate(pending)
-        self.assertEqual(self.subscribe().status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.get(reverse("billing-subscription")).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertIsNone(services.ensure_default_subscription(pending.institution_staff.institution))
 
     def test_one_institution_cannot_see_anothers_invoices(self):
-        self.subscribe(period=MONTHLY)
-        services.sweep(now=timezone.now() + timedelta(days=8))
-        invoice = Invoice.objects.get()
+        invoice = services.issue_invoice(self.institution, [("Standard plan", 1, 55_000)])
         other = make_institution("0700001002", "Nsambya Hospital")
         self.client.force_authenticate(other)
         self.assertEqual(self.client.get(reverse("billing-invoices")).data, [])
@@ -116,179 +128,222 @@ class AccessTests(BillingBase):
         self.assertEqual(self.client.get(pdf_url).status_code, status.HTTP_404_NOT_FOUND)
 
 
-class TrialTests(BillingBase):
-    def test_the_first_subscription_starts_a_free_trial_with_no_invoice(self):
-        response = self.subscribe()
-
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
-        sub = self.sub()
-        self.assertEqual(sub.status, Status.TRIAL)
-        self.assertAlmostEqual(sub.trial_ends_at, timezone.now() + timedelta(days=7), delta=timedelta(minutes=1))
-        self.assertEqual(sub.price, self.plan.monthly_price)
-        self.assertFalse(Invoice.objects.exists())
-        self.assertTrue(AuditLog.objects.filter(event=AuditLog.Event.SUBSCRIPTION_STARTED).exists())
-
-    def test_only_one_open_subscription(self):
-        self.subscribe()
-        self.assertEqual(self.subscribe().status_code, status.HTTP_400_BAD_REQUEST)
-
-    def test_cancelling_during_the_trial_ends_it_and_nothing_is_owed(self):
-        self.subscribe()
-        response = self.client.post(reverse("billing-subscription-cancel"))
-
-        self.assertEqual(response.data["status"], Status.CANCELLED)
-        services.sweep(now=timezone.now() + timedelta(days=30))
+class DefaultPlanApiTests(BillingBase):
+    def test_the_admin_finds_the_institution_on_starter_with_five_trial_calls(self):
+        data = self.client.get(reverse("billing-subscription")).data
+        self.assertEqual(data["subscription"]["plan"]["name"], "Starter")
+        self.assertEqual(data["trial"], {"calls_total": 5, "calls_used": 0, "calls_left": 5, "minutes_per_call": 10})
         self.assertFalse(Invoice.objects.exists())
 
-    def test_the_trial_is_only_once(self):
-        self.subscribe()
-        self.client.post(reverse("billing-subscription-cancel"))
 
-        self.subscribe()
+class PlanChangeTests(BillingBase):
+    def test_upgrading_starts_at_once_with_the_months_fee(self):
+        self.on_plan()
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.change(self.standard)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
 
         sub = self.sub()
-        self.assertEqual(sub.status, Status.ACTIVE)  # no second trial
-        self.assertEqual(Invoice.objects.count(), 1)  # invoiced straight away
-        self.assertFalse(self.client.get(reverse("billing-subscription")).data["trial_available"])
-
-    def test_the_trial_ending_starts_the_plan_and_issues_the_first_invoice(self):
-        self.subscribe(period=ANNUAL)
-        trial_end = self.sub().trial_ends_at
-
-        counts = services.sweep(now=trial_end + timedelta(minutes=1))
-
-        self.assertEqual(counts["trials_ended"], 1)
-        sub = self.sub()
-        self.assertEqual(sub.status, Status.ACTIVE)
-        self.assertEqual(sub.current_period_start, trial_end)
-        self.assertEqual(timezone.localtime(sub.current_period_end).year, timezone.localtime(trial_end).year + 1)
+        terms = (sub.plan, sub.price, sub.minutes_per_month, sub.rate_per_minute)
+        self.assertEqual(terms, (self.standard, 55_000, 150, 350))
+        self.assertLess(timezone.now() - sub.current_period_start, timedelta(minutes=1))
         invoice = Invoice.objects.get()
-        self.assertEqual(invoice.subtotal, self.plan.annual_price)
-        self.assertEqual(invoice.vat_amount, services.vat_for(self.plan.annual_price, 18))
-        self.assertEqual(invoice.total, invoice.subtotal + invoice.vat_amount)
-        self.assertRegex(invoice.number, r"^SC-INV-\d{4}-0001$")
+        # No VAT: SignConnect is not VAT registered.
+        figures = (invoice.kind, invoice.subtotal, invoice.vat_amount, invoice.total)
+        self.assertEqual(figures, (Invoice.Kind.PLAN, 55_000, 0, 55_000))
+        self.assertTrue(any(invoice.number in m.subject for m in mail.outbox))
 
-    def test_a_plan_change_during_the_trial_applies_at_once(self):
-        self.subscribe()
-        premium = Plan.objects.get(name="Premium")
+    def test_upgrading_invoices_the_minutes_used_so_far_on_the_old_plan(self):
+        self.on_plan()
+        self.use_up_trial()
+        self.session(self.staff, minutes=30)
+        self.change(self.premium)
+        lines = self.lines(Invoice.objects.get())
+        self.assertIn(30 * 400, [amount for *_, amount in lines])
+        self.assertIn(150_000, [amount for *_, amount in lines])
 
-        self.client.post(
-            reverse("billing-subscription-change"), {"plan": premium.pk, "billing_period": ANNUAL}, format="json"
-        )
-
-        sub = self.sub()
-        self.assertEqual((sub.plan, sub.billing_period, sub.price), (premium, ANNUAL, premium.annual_price))
-
-
-class ActiveSubscriptionTests(BillingBase):
-    def setUp(self):
-        super().setUp()
-        self.subscribe()
-        self.trial_end = self.sub().trial_ends_at
-        services.sweep(now=self.trial_end + timedelta(minutes=1))  # active, first invoice issued
-
-    def test_a_plan_change_after_the_trial_applies_from_the_next_period(self):
-        starter = Plan.objects.get(name="Starter")
-        self.client.post(
-            reverse("billing-subscription-change"), {"plan": starter.pk, "billing_period": MONTHLY}, format="json"
-        )
-        sub = self.sub()
-        self.assertEqual(sub.plan, self.plan)
-        self.assertEqual(sub.next_plan, starter)
+    def test_a_lower_plan_applies_from_the_next_month(self):
+        sub = self.on_plan(self.premium)
+        self.change(self.standard)
+        sub.refresh_from_db()
+        self.assertEqual((sub.plan, sub.next_plan), (self.premium, self.standard))
 
         services.sweep(now=sub.current_period_end + timedelta(minutes=1))
+        sub.refresh_from_db()
+        self.assertEqual((sub.plan, sub.price), (self.standard, 55_000))
+        self.assertEqual(Invoice.objects.get().subtotal, 55_000)
 
-        self.assertEqual(self.sub().plan, starter)
+    def test_cancelling_a_plan_moves_to_starter_at_the_months_end(self):
+        sub = self.on_plan(self.standard)
+        response = self.client.post(reverse("billing-subscription-cancel"))
+        self.assertTrue(response.data["cancel_at_period_end"])
+        services.sweep(now=sub.current_period_end + timedelta(minutes=1))
+        sub.refresh_from_db()
+        self.assertEqual((sub.plan, sub.status, sub.price), (self.starter, Status.ACTIVE, 0))
+        self.assertFalse(Invoice.objects.exists())  # nothing used, no fee on Starter
 
-    def test_the_renewal_invoice_goes_out_five_days_before_the_period_ends(self):
-        end = self.sub().current_period_end
-        services.sweep(now=end - timedelta(days=6))
+    def test_a_cancellation_can_be_undone(self):
+        sub = self.on_plan(self.standard)
+        self.client.post(reverse("billing-subscription-cancel"))
+        response = self.client.post(reverse("billing-subscription-resume"))
+        self.assertFalse(response.data["cancel_at_period_end"])
+        services.sweep(now=sub.current_period_end + timedelta(minutes=1))
+        sub.refresh_from_db()
+        self.assertEqual(sub.plan, self.standard)
+
+    def test_starter_has_nothing_to_cancel(self):
+        self.on_plan()
+        response = self.client.post(reverse("billing-subscription-cancel"))
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("no monthly fee", response.data["detail"])
+
+    def test_choosing_the_current_plan_again(self):
+        self.on_plan(self.standard)
+        self.assertIn("already your plan", self.change(self.standard).data["detail"])
+
+
+class MonthlyInvoiceTests(BillingBase):
+    def close_month(self, sub):
+        with self.captureOnCommitCallbacks(execute=True):
+            return services.sweep(now=sub.current_period_end + timedelta(minutes=1))
+
+    def test_standard_extra_minutes_and_the_next_months_fee(self):
+        sub = self.on_plan(self.standard)
+        self.use_up_trial()
+        self.session(self.staff, minutes=100)
+        self.session(self.staff, minutes=110)
+
+        self.assertEqual(self.close_month(sub)["months_closed"], 1)
+
+        invoice = Invoice.objects.get()
+        lines = self.lines(invoice)
+        self.assertIn(60 * 350, [amount for *_, amount in lines])
+        self.assertTrue(any(d.startswith("Extra minutes") and "210 used of 150 included" in d for d, *_ in lines))
+        self.assertTrue(any(d.startswith("Standard plan,") and amount == 55_000 for d, _, _, amount in lines))
+        self.assertEqual(invoice.subtotal, 21_000 + 55_000)
+
+    def test_starter_with_no_calls_gets_no_invoice(self):
+        sub = self.on_plan()
+        self.close_month(sub)
+        self.assertFalse(Invoice.objects.exists())
+
+    def test_starter_minutes_used(self):
+        sub = self.on_plan()
+        self.use_up_trial()
+        self.session(self.staff, minutes=30)
+        self.close_month(sub)
+        invoice = Invoice.objects.get()
+        self.assertEqual((invoice.kind, invoice.subtotal), (Invoice.Kind.OVERAGE, 12_000))
+        self.assertTrue(self.lines(invoice)[0][0].startswith("Minutes used"))
+
+    def test_long_calls_and_free_trial_calls_are_listed_at_no_charge(self):
+        sub = self.on_plan()
+        self.session(self.staff, minutes=8)  # a trial call, free
+        for _ in range(4):
+            self.session(self.staff, minutes=1)
+        self.session(self.staff, minutes=130)  # long: counts 260
+        self.close_month(sub)
+        lines = self.lines(Invoice.objects.get())
+        self.assertTrue(any(d.startswith("Long call on") and "130 minutes, counted as 260" in d for d, *_ in lines))
+        self.assertTrue(any(d.startswith("Free trial calls: 5 calls") and amount == 0 for d, _, _, amount in lines))
+        self.assertEqual(Invoice.objects.get().subtotal, 260 * 400)
+
+    def test_a_month_is_invoiced_once(self):
+        sub = self.on_plan(self.standard)
+        self.close_month(sub)
+        self.close_month(sub)
+        services.sweep(now=sub.current_period_end + timedelta(minutes=2))
         self.assertEqual(Invoice.objects.count(), 1)
 
-        services.sweep(now=end - timedelta(days=5))
-        services.sweep(now=end - timedelta(days=4))  # repeated sweeps issue it once
-
-        renewal = Invoice.objects.order_by("issued_at").last()
-        self.assertEqual(Invoice.objects.count(), 2)
-        self.assertEqual(renewal.period_start, end)
-
-    def test_cancelling_after_the_trial_keeps_service_to_the_period_end(self):
-        end = self.sub().current_period_end
-        self.client.post(reverse("billing-subscription-cancel"))
-
-        sub = self.sub()
-        self.assertEqual(sub.status, Status.ACTIVE)
-        self.assertTrue(sub.cancel_at_period_end)
-        services.sweep(now=end - timedelta(days=5))
-        self.assertEqual(Invoice.objects.count(), 1)  # no renewal invoice
-
-        services.sweep(now=end + timedelta(minutes=1))
-        self.assertEqual(Subscription.objects.get(institution=self.institution).status, Status.CANCELLED)
-
-    def test_a_cancellation_can_be_undone_before_the_period_ends(self):
-        end = self.sub().current_period_end
-        self.client.post(reverse("billing-subscription-cancel"))
-        services.sweep(now=end - timedelta(days=5))  # no renewal while cancelled
-
-        response = self.client.post(reverse("billing-subscription-resume"))
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertFalse(response.data["cancel_at_period_end"])
-        services.sweep(now=end - timedelta(days=4))
-        self.assertEqual(Invoice.objects.exclude(status=Invoice.Status.CANCELLED).count(), 2)  # renewal issued
-        services.sweep(now=end + timedelta(minutes=1))
-        self.assertGreater(self.sub().current_period_start, self.trial_end)  # renewed, not ended
-
-    def test_only_a_cancelled_subscription_can_be_resumed(self):
-        response = self.client.post(reverse("billing-subscription-resume"))
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-
-    def past_due_date(self, invoice):
-        """A moment the day after the invoice was due."""
-        return timezone.make_aware(
+    def test_unpaid_invoices_become_overdue_and_paying_clears_it(self):
+        sub = self.on_plan(self.standard)
+        self.close_month(sub)
+        invoice = Invoice.objects.get()
+        later = timezone.make_aware(
             timezone.datetime.combine(invoice.due_date + timedelta(days=1), timezone.datetime.min.time())
         ) + timedelta(hours=12)
-
-    def test_unpaid_invoices_become_overdue_and_paying_clears_it(self):
-        invoice = Invoice.objects.get()
-        services.sweep(now=self.past_due_date(invoice))
-
+        services.sweep(now=later)
         invoice.refresh_from_db()
         self.assertEqual(invoice.status, Invoice.Status.OVERDUE)
         self.assertEqual(self.sub().status, Status.PAST_DUE)
 
-        self.client.force_authenticate(make_user(User.Role.ADMIN))
-        response = self.client.post(
-            reverse("billing-admin-mark-paid", args=[invoice.pk]), {"reference": "FT26335XYZ"}, format="json"
-        )
-
-        self.assertEqual(response.data["status"], Invoice.Status.PAID)
-        self.assertEqual(response.data["paid_reference"], "FT26335XYZ")
+        services.mark_paid(invoice, "FT26335XYZ", make_user(User.Role.ADMIN))
         self.assertEqual(self.sub().status, Status.ACTIVE)
-        self.assertTrue(AuditLog.objects.filter(event=AuditLog.Event.INVOICE_PAID).exists())
-
-    def test_emergencies_are_never_refused_because_of_billing(self):
-        services.sweep(now=self.past_due_date(Invoice.objects.get()))  # overdue
-        self.assertTrue(services.may_start_session(self.institution, emergency=True))
 
 
 class InvoiceAdminTests(BillingBase):
     def setUp(self):
         super().setUp()
-        self.subscribe()
-        # Invoice emails go out once the transaction commits.
         with self.captureOnCommitCallbacks(execute=True):
-            services.sweep(now=self.sub().trial_ends_at + timedelta(minutes=1))
-        self.invoice = Invoice.objects.get()
+            self.invoice = services.issue_invoice(self.institution, [("Standard plan", 1, 55_000)])
         self.client.force_authenticate(make_user(User.Role.ADMIN))
 
     def test_numbers_run_in_order(self):
-        second = services.issue_invoice(self.institution, [("Top-up", 1, 1000)])
+        second = services.issue_invoice(self.institution, [("Minutes used", 1, 1000)])
         self.assertEqual(int(second.number[-4:]), int(self.invoice.number[-4:]) + 1)
 
-    def test_vat_is_18_percent_rounded(self):
-        self.assertEqual(services.vat_for(400_000, 18), 72_000)
-        self.assertEqual(services.vat_for(5, 18), 1)  # 0.9 rounds up
+    def test_no_vat_is_charged(self):
+        self.assertEqual((self.invoice.vat_percent, self.invoice.vat_amount, self.invoice.total), (0, 0, 55_000))
+
+    def test_withholding_tax_is_6_percent_rounded(self):
+        self.assertEqual(services.wht_for(55_000), 3_300)
+        self.assertEqual(services.wht_for(9), 1)  # 0.54 rounds up
+
+    def test_paid_with_withholding_tax_and_the_certificate_later(self):
+        url = reverse("billing-admin-mark-paid", args=[self.invoice.pk])
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                url, {"reference": "FT9", "amount_received": 51_700, "wht_amount": 3_300}, format="json"
+            )
+        self.assertEqual(response.data["status"], Invoice.Status.PAID)
+        self.assertEqual((response.data["amount_received"], response.data["wht_amount"]), (51_700, 3_300))
+        self.assertTrue(response.data["wht_certificate_due"])
+        receipt = next(m for m in mail.outbox if m.subject.startswith("Payment received"))
+        self.assertIn("UGX 3,300 withholding tax (certificate still to come)", receipt.body)
+        self.assertIn("Please send us the withholding tax certificate", receipt.body)
+
+        due = self.client.get(reverse("billing-admin-invoices"), {"status": "wht_due"}).data
+        self.assertEqual([i["number"] for i in due], [self.invoice.number])
+
+        added = self.client.post(
+            reverse("billing-admin-wht-certificate", args=[self.invoice.pk]),
+            {"certificate": "WHT-12345"},
+            format="json",
+        )
+        self.assertEqual(added.data["wht_certificate"], "WHT-12345")
+        self.assertFalse(added.data["wht_certificate_due"])
+        self.assertEqual(self.client.get(reverse("billing-admin-invoices"), {"status": "wht_due"}).data, [])
+        self.assertTrue(AuditLog.objects.filter(event=AuditLog.Event.INVOICE_WHT_CERTIFICATE).exists())
+        self.invoice.refresh_from_db()
+        self.assertTrue(pdf.invoice_pdf(self.invoice).startswith(b"%PDF-"))
+
+    def test_the_bank_payment_and_withholding_tax_must_make_the_total(self):
+        url = reverse("billing-admin-mark-paid", args=[self.invoice.pk])
+        body = {"reference": "FT9", "amount_received": 50_000, "wht_amount": 3_300}
+        response = self.client.post(url, body, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("must add up to the invoice total, UGX 55,000", response.data["detail"])
+
+    def test_the_payment_date_can_be_a_day_or_two_back_but_not_in_the_future(self):
+        url = reverse("billing-admin-mark-paid", args=[self.invoice.pk])
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        refused = self.client.post(url, {"reference": "FT9", "paid_on": str(tomorrow)}, format="json")
+        self.assertIn("cannot be in the future", refused.data["detail"])
+
+        Invoice.objects.filter(pk=self.invoice.pk).update(issued_at=timezone.now() - timedelta(days=5))
+        yesterday = timezone.localdate() - timedelta(days=1)
+        response = self.client.post(url, {"reference": "FT9", "paid_on": str(yesterday)}, format="json")
+        self.assertEqual(timezone.localdate(timezone.datetime.fromisoformat(response.data["paid_at"])), yesterday)
+
+    def test_paid_in_full_by_bank_by_default(self):
+        url = reverse("billing-admin-mark-paid", args=[self.invoice.pk])
+        response = self.client.post(url, {"reference": "FT9"}, format="json")
+        self.assertEqual((response.data["amount_received"], response.data["wht_amount"]), (55_000, 0))
+        self.assertFalse(response.data["wht_certificate_due"])
+
+    def test_a_certificate_only_for_an_invoice_paid_with_withholding_tax(self):
+        url = reverse("billing-admin-wht-certificate", args=[self.invoice.pk])
+        self.assertEqual(self.client.post(url, {"certificate": "X"}, format="json").status_code, 400)
 
     def test_mark_paid_needs_a_reference_and_happens_once(self):
         url = reverse("billing-admin-mark-paid", args=[self.invoice.pk])
@@ -335,7 +390,7 @@ class DetailsAndPdfTests(BillingBase):
 
     def test_invoices_copy_who_they_are_billed_to(self):
         BillingDetails.objects.create(institution=self.institution, address="Mulago Hill", tin="1001234567")
-        invoice = services.issue_invoice(self.institution, [("Starter plan", 1, 150_000)])
+        invoice = services.issue_invoice(self.institution, [("Standard plan", 1, 55_000)])
         self.assertEqual((invoice.bill_to_name, invoice.bill_to_tin), ("Mulago Hospital", "1001234567"))
 
     def test_placeholder_company_details_are_reported(self):
@@ -345,21 +400,14 @@ class DetailsAndPdfTests(BillingBase):
             self.assertFalse(company.is_placeholder())
 
     def test_the_invoice_pdf_downloads(self):
-        invoice = services.issue_invoice(self.institution, [("Standard plan", 1, 400_000)])
+        invoice = services.issue_invoice(self.institution, [("Standard plan", 1, 55_000), ("Free trial calls", 1, 0)])
         response = self.client.get(reverse("billing-invoice-pdf", args=[invoice.pk]))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "application/pdf")
         self.assertTrue(response.content.startswith(b"%PDF-"))
 
-    def test_placeholder_bank_details_are_printed_until_the_real_ones_are_set(self):
-        bank = dict(company.company_details()["bank"])
-        self.assertEqual(bank["Account number"], "0000000000")
-        with override_settings(**REAL_COMPANY):
-            bank = dict(company.company_details()["bank"])
-            self.assertEqual(bank["Account number"], "0123456789")
-
     def test_paid_and_cancelled_invoices_render(self):
-        invoice = services.issue_invoice(self.institution, [("Standard plan", 1, 400_000)])
+        invoice = services.issue_invoice(self.institution, [("Standard plan", 1, 55_000)])
         cases = (
             ("paid", {"paid_at": timezone.now(), "paid_reference": "FT1"}),
             ("cancelled", {"cancel_reason": "Issued in error"}),
@@ -371,12 +419,19 @@ class DetailsAndPdfTests(BillingBase):
 
     def test_the_proforma_downloads_for_a_plan(self):
         url = reverse("billing-proforma")
-        response = self.client.get(url, {"plan": self.plan.pk, "period": ANNUAL})
-        self.assertTrue(response.content.startswith(b"%PDF-"))
-        self.assertEqual(self.client.get(url, {"plan": self.plan.pk, "period": "weekly"}).status_code, 400)
+        self.assertTrue(self.client.get(url, {"plan": self.standard.pk}).content.startswith(b"%PDF-"))
+        self.assertEqual(self.client.get(url, {"plan": "x"}).status_code, 400)
 
     def test_the_admin_sees_which_company_details_are_missing(self):
         self.client.force_authenticate(make_user(User.Role.ADMIN))
         data = self.client.get(reverse("billing-admin-company")).data
         self.assertTrue(data["placeholder"])
         self.assertEqual(data["tin"], "1000000000")
+
+
+class RecordsTests(BillingBase):
+    def test_closed_months_are_kept(self):
+        sub = self.on_plan(self.standard)
+        services.sweep(now=sub.current_period_end + timedelta(minutes=1))
+        self.assertEqual(sub.closed_windows.count(), 1)
+        self.assertEqual(SessionCharge.objects.count(), 0)

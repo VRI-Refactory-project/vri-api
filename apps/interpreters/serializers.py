@@ -580,7 +580,20 @@ class AvailabilityPeriodSerializer(serializers.ModelSerializer):
 # --- NEW: Scheduled Sessions ---
 
 
+def interpreters_needed(duration) -> int:
+    """Sessions longer than the institution billing's long-call length need two interpreters."""
+    from django.conf import settings
+
+    return settings.BILLING_LONG_CALL_MULTIPLIER if (duration or 0) > settings.BILLING_LONG_CALL_MINUTES else 1
+
+
 class ScheduledSessionSerializer(serializers.ModelSerializer):
+    # Institution billing: sessions over two hours need two interpreters (and are charged double).
+    interpreters_needed = serializers.SerializerMethodField()
+
+    def get_interpreters_needed(self, obj) -> int:
+        return interpreters_needed(obj.duration)
+
     class Meta:
         model = ScheduledSession
         fields = [
@@ -588,6 +601,7 @@ class ScheduledSessionSerializer(serializers.ModelSerializer):
             "date",
             "time",
             "duration",
+            "interpreters_needed",
             "session_type",
             "custom_session_type",
             "status",
@@ -698,6 +712,7 @@ class BookedSessionSerializer(serializers.ModelSerializer):
             "date",
             "time",
             "duration",
+            "interpreters_needed",
             "session_type",
             "session_type_label",
             "status",
@@ -705,6 +720,11 @@ class BookedSessionSerializer(serializers.ModelSerializer):
             "can_join",
         ]
         read_only_fields = fields
+
+    interpreters_needed = serializers.SerializerMethodField()
+
+    def get_interpreters_needed(self, obj) -> int:
+        return interpreters_needed(obj.duration)
 
     can_join = serializers.SerializerMethodField(
         help_text="True while the call can be opened: confirmed, from 10 minutes before the start."
