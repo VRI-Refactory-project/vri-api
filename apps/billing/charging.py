@@ -3,9 +3,10 @@
 Whoever started the call pays:
 - staff or an administrator of an institution (the request carries the institution, including sessions
   they booked): the session counts against the institution's plan. The Deaf client with them never pays.
-- a Deaf user, for themselves from their own dashboard: priced by pricing.quote and collected from their
-  mobile money number (collection.py). The interpreter is credited once the money is collected, or at once
-  when there is nothing to collect (a free first session).
+- a Deaf user, for themselves from their own dashboard: every minute at the Starter price after their free
+  trial calls (deaf_pricing.price), collected from their mobile money number (collection.py). The
+  interpreter is credited once the money is collected, or at once when there is nothing to collect (a short
+  free trial call).
 
 For an institution session:
 - minutes: the duration the Sessions pages show (interpreter accepted -> call ended, nearest minute,
@@ -29,7 +30,7 @@ from django.utils import timezone
 from apps.service_requests.models import ServiceRequest
 from apps.service_requests.serializers import session_duration_minutes
 
-from . import collection, pricing
+from . import collection, deaf_pricing
 from .models import SessionCharge, Subscription
 from .services import current_subscription, default_plan, trial_calls_used
 
@@ -144,49 +145,42 @@ def subsidy_minutes_left(user, now):
 
 
 def _charge_deaf_user(service_request, now):
-    """Price a Deaf user's own session, record it once, then try to collect it."""
+    """Price a Deaf user's own session at the Starter rate, record it once, then try to collect it."""
     user = service_request.requester
     interpreter = service_request.interpreter.user if service_request.interpreter_id else None
     minutes = session_minutes(service_request)
-    eligible = pricing.is_eligible(user)
-    first = pricing.is_first_session(user, service_request)
-    q = pricing.quote(
-        minutes,
-        first_session=first,
-        emergency=service_request.priority == ServiceRequest.Priority.EMERGENCY,
-        specialised=pricing.is_specialised(service_request.specialisation_required),
-        eligible=eligible,
-        subsidy_minutes_left=subsidy_minutes_left(user, now) if eligible else 0,
-    )
+    ended_at = service_request.ended_at or now
     Status = SessionCharge.PaymentStatus
     try:
         with transaction.atomic():
+            # One session at a time per person, so two calls ending together cannot both be the last trial call.
+            type(user).objects.select_for_update().filter(pk=user.pk).first()
+            p = deaf_pricing.price(user, minutes)
             charge = SessionCharge.objects.create(
                 service_request=service_request,
                 payer=SessionCharge.Payer.DEAF_USER,
                 deaf_user=user,
-                ended_at=service_request.ended_at or now,
+                ended_at=ended_at,
                 minutes=minutes,
                 emergency=service_request.priority == ServiceRequest.Priority.EMERGENCY,
+                trial=p.trial,
+                free_minutes=p.free_minutes,
+                paid_minutes=p.paid_minutes,
+                units=p.paid_minutes,
+                plan_rate=p.rate,
                 participants=_participants(service_request),
                 interpreter=interpreter,
-                interpreter_rate=0,  # priced from the price list, not per minute
-                interpreter_earning=q.interpreter_earning if interpreter else 0,
-                first_session=first,
-                eligible_for_subsidy=eligible,
-                free_minutes=q.free_minutes,
-                subsidised_minutes=q.subsidised_minutes,
-                paid_minutes=q.paid_minutes,
-                session_value=q.session_value,
-                subsidy_cost=q.subsidy_cost,
-                platform_fee=q.platform_fee,
-                free_cost=q.free_cost,
-                amount_due=q.amount_due,
-                payment_status=Status.PENDING if q.amount_due else Status.NOT_REQUIRED,
+                interpreter_rate=settings.INTERPRETER_RATE_PER_MINUTE,
+                interpreter_earning=p.interpreter_earning if interpreter else 0,
+                session_value=p.amount_due,
+                platform_fee=p.platform_fee,
+                free_cost=p.free_cost,
+                amount_due=p.amount_due,
+                payment_status=Status.PENDING if p.amount_due else Status.NOT_REQUIRED,
             )
     except IntegrityError:
         return SessionCharge.objects.filter(service_request=service_request).first()
-    if not q.amount_due:
+    if not p.amount_due:
         if interpreter and charge.interpreter_earning:
             _pay_interpreter(charge, now)
         return charge
