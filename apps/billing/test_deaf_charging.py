@@ -113,7 +113,9 @@ class DeafChargingTests(ChargingBase):
         self.assertEqual(charge.payment_status, Status.PAID)
         self.assertEqual(self.earned().filter(service_request_id=request.pk).count(), 1)
 
-    @override_settings(BILLING_START_DATE="2099-01-01")
+    @override_settings(
+        BILLING_START_DATE="2099-01-01", SUBSIDY_DISCOUNT_PERCENT=50, SUBSIDY_FREE_MINUTES_PER_MONTH=60
+    )
     def test_an_eligible_user_uses_free_monthly_minutes_before_paying(self):
         self.session(self.irene, minutes=2)
         request, _ = self.session(

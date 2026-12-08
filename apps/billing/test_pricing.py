@@ -15,6 +15,8 @@ from . import pricing
 User = get_user_model()
 
 
+# The subsidised column needs the subsidy switched on (it is off by default until the client confirms it).
+@override_settings(SUBSIDY_DISCOUNT_PERCENT=50, SUBSIDY_FREE_MINUTES_PER_MONTH=60)
 class PriceListTests(SimpleTestCase):
     """An ordinary session has no free minutes, so a 15, 30 or 60 minute one is a row of the VRI price list."""
 
@@ -149,6 +151,8 @@ class FreeMinutesTests(SimpleTestCase):
         self.assertEqual(pricing.quote(-3).minutes, 0)
 
 
+# The subsidy is off by default until the client confirms it; these tests switch it on.
+@override_settings(SUBSIDY_DISCOUNT_PERCENT=50, SUBSIDY_FREE_MINUTES_PER_MONTH=60)
 class SubsidyAllowanceTests(SimpleTestCase):
     def test_the_free_allowance_is_used_before_the_discount(self):
         # 35 minutes: 5 free, 30 billable; 20 of those are still covered by the month's allowance.
