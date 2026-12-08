@@ -132,18 +132,6 @@ def charge_session(service_request, *, pay_interpreter=True, now=None):
     return charge
 
 
-def subsidy_minutes_left(user, now):
-    """What is left of the person's free subsidy minutes this calendar month."""
-    month_start = timezone.localtime(now).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    used = (
-        SessionCharge.objects.filter(deaf_user=user, ended_at__gte=month_start).aggregate(
-            total=Sum("subsidised_minutes")
-        )["total"]
-        or 0
-    )
-    return max(0, settings.SUBSIDY_FREE_MINUTES_PER_MONTH - used)
-
-
 def _charge_deaf_user(service_request, now):
     """Price a Deaf user's own session at the Starter rate, record it once, then try to collect it."""
     user = service_request.requester
