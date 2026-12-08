@@ -374,9 +374,10 @@ BILLING_LONG_CALL_MINUTES = env.int("BILLING_LONG_CALL_MINUTES", default=120)
 BILLING_LONG_CALL_MULTIPLIER = env.int("BILLING_LONG_CALL_MULTIPLIER", default=2)
 # A call left running never counts for more than a full day.
 BILLING_MAX_SESSION_MINUTES = env.int("BILLING_MAX_SESSION_MINUTES", default=480)
-# PLACEHOLDER until the client confirms: the interpreter's share of the plan's price per minute (the rest
-# is SignConnect's platform fee). It is paid into interpreters' wallets.
-INTERPRETER_SHARE_PERCENT = env.int("INTERPRETER_SHARE_PERCENT", default=85)
+# What an interpreter earns per minute on institution sessions (the client's package pricing), whatever the
+# institution's package. Deaf users' own sessions still pay from the price list (pricing.py) until Deaf users
+# move to the packages too.
+INTERPRETER_RATE_PER_MINUTE = env.int("INTERPRETER_RATE_PER_MINUTE", default=300)
 # The admins (and staff) are told when this many included minutes are left, and this many days before the
 # plan renews.
 BILLING_LOW_MINUTES_WARNING = env.int("BILLING_LOW_MINUTES_WARNING", default=50)

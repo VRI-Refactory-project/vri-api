@@ -16,8 +16,8 @@ For an institution session:
   BILLING_LONG_CALL_MULTIPLIER times;
 - units = (minutes - free minutes) x multiplier: what counts against the plan's included minutes, then is
   charged at the plan's price per minute (the monthly invoice, services.py);
-- the interpreters share INTERPRETER_SHARE_PERCENT of minutes x multiplier x the plan's price per minute
-  (the free trial minutes included: the platform covers them), paid into their wallets once.
+- the interpreters earn INTERPRETER_RATE_PER_MINUTE for minutes x multiplier, whatever the plan (the free
+  trial minutes included: the platform covers them), paid into their wallets once.
 """
 
 import logging
@@ -65,9 +65,9 @@ def _plan_rate(institution):
     return plan.rate_per_minute if plan else 0
 
 
-def interpreter_earning(minutes, multiplier, rate):
-    """The interpreters' share of a session, in whole UGX."""
-    return (minutes * multiplier * rate * settings.INTERPRETER_SHARE_PERCENT + 50) // 100
+def interpreter_earning(minutes, multiplier):
+    """What the interpreters earn for a session, in whole UGX: a flat rate per minute."""
+    return minutes * multiplier * settings.INTERPRETER_RATE_PER_MINUTE
 
 
 def _pay_interpreter(charge, now):
@@ -128,8 +128,8 @@ def charge_session(service_request, *, pay_interpreter=True, now=None):
                 plan_rate=rate,
                 participants=_participants(service_request),
                 interpreter=interpreter,
-                interpreter_rate=rate,
-                interpreter_earning=interpreter_earning(minutes, multiplier, rate) if interpreter else 0,
+                interpreter_rate=settings.INTERPRETER_RATE_PER_MINUTE,
+                interpreter_earning=interpreter_earning(minutes, multiplier) if interpreter else 0,
             )
             if pay_interpreter and interpreter and charge.interpreter_earning:
                 _pay_interpreter(charge, now)

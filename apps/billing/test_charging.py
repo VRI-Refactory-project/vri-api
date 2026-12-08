@@ -33,7 +33,7 @@ PRICING = dict(
     BILLING_LONG_CALL_MINUTES=120,
     BILLING_LONG_CALL_MULTIPLIER=2,
     BILLING_MAX_SESSION_MINUTES=480,
-    INTERPRETER_SHARE_PERCENT=85,
+    INTERPRETER_RATE_PER_MINUTE=300,
     BILLING_LOW_MINUTES_WARNING=50,
     BILLING_RENEWAL_REMINDER_DAYS=7,
     BILLING_OVERDUE_GRACE_DAYS=14,
@@ -104,9 +104,9 @@ class WhoPaysTests(ChargingBase):
         charge = SessionCharge.objects.get(service_request=request)
         self.assertEqual((charge.payer, charge.institution), (SessionCharge.Payer.INSTITUTION, self.institution))
         self.assertEqual((charge.minutes, charge.units, charge.plan_rate), (20, 20, 350))
-        self.assertEqual(charge.interpreter_earning, 20 * 350 * 85 // 100)  # 5,950
+        self.assertEqual(charge.interpreter_earning, 20 * 300)  # a flat 300 a minute, whatever the plan
         entry = WalletEntry.objects.get(user=interpreter.user, service_request=request)
-        self.assertEqual((entry.amount, entry.kind), (5950, WalletEntry.Kind.SESSION_EARNING))
+        self.assertEqual((entry.amount, entry.kind), (6000, WalletEntry.Kind.SESSION_EARNING))
 
     def test_an_administrators_own_session_is_the_institutions_too(self):
         self.on_plan()
@@ -168,7 +168,7 @@ class TrialCallTests(ChargingBase):
     def test_the_interpreter_is_paid_for_the_free_trial_minutes_too(self):
         self.on_plan()
         request, interpreter = self.session(self.staff, minutes=6)
-        self.assertEqual(SessionCharge.objects.get(service_request=request).interpreter_earning, 6 * 400 * 85 // 100)
+        self.assertEqual(SessionCharge.objects.get(service_request=request).interpreter_earning, 6 * 300)
 
 
 class LongCallTests(ChargingBase):
@@ -178,7 +178,7 @@ class LongCallTests(ChargingBase):
         request, interpreter = self.session(self.staff, minutes=150)
         charge = SessionCharge.objects.get(service_request=request)
         self.assertEqual((charge.multiplier, charge.units), (2, 300))
-        self.assertEqual(charge.interpreter_earning, 150 * 2 * 300 * 85 // 100)
+        self.assertEqual(charge.interpreter_earning, 150 * 2 * 300)
 
     def test_exactly_two_hours_is_not_a_long_call(self):
         self.on_plan()
