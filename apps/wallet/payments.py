@@ -1,11 +1,11 @@
 """What a Deaf user sees on My Payments: their saved mobile money numbers and what sessions cost.
 
-Sessions are the source of the history. A session that has a charge in the wallet ledger shows that
-charge's outcome; one without a charge is free while it is within the free minutes, and otherwise
-"unbilled" (nothing has been asked of the person yet).
+Sessions are the source of the history. A session the person paid for themselves has a billing charge
+(apps/billing/charging.py) and shows its outcome: free (a trial call with nothing to pay), pending,
+successful or failed. Sessions charged before that have a charge in the wallet ledger instead. A session
+with neither is "unbilled" (nothing has been asked of the person yet).
 """
 
-from django.conf import settings
 from django.db import transaction
 from django.db.models import Prefetch
 from django.utils import timezone
@@ -68,8 +68,21 @@ def _provider(entry):
     return entry.network if entry else ""
 
 
+def _billing_status(charge):
+    """(status, amount) from a billing SessionCharge."""
+    from apps.billing.models import SessionCharge
+
+    Status = SessionCharge.PaymentStatus
+    if charge.payment_status == Status.NOT_REQUIRED:
+        return "free", 0
+    return {Status.PAID: "successful", Status.FAILED: "failed"}.get(charge.payment_status, "pending"), charge.amount_due
+
+
 def _row(session, entries):
     """One line of the history for one completed session."""
+    billed = getattr(session, "charge", None)
+    if billed is not None and billed.deaf_user_id != session.requester_id:
+        billed = None  # an institution paid: nothing for this person to pay
     charges = [e for e in entries if e.kind == WalletEntry.Kind.SESSION_CHARGE]
     refunded = any(
         e.kind == WalletEntry.Kind.ADJUSTMENT
@@ -84,10 +97,10 @@ def _row(session, entries):
     )
     duration = session_duration_minutes(session)
 
-    if charge is None:
-        free = duration is not None and duration <= settings.SESSION_FREE_MINUTES
-        status = "free" if free else "unbilled"
-        amount = 0 if free else None
+    if billed is not None:
+        status, amount = _billing_status(billed)
+    elif charge is None:
+        status, amount = "unbilled", None
     elif charge.status == WalletEntry.Status.COMPLETED:
         status = "refunded" if refunded else "successful"
         amount = abs(charge.amount)
@@ -105,7 +118,7 @@ def _row(session, entries):
         "duration_minutes": duration,
         "category": session.specialisation_required,
         "category_label": session.get_specialisation_required_display(),
-        "provider": _provider(charge),
+        "provider": billed.payment_network if billed is not None else _provider(charge),
         "amount": amount,
         "status": status,
     }
@@ -124,6 +137,7 @@ def history(user):
         ServiceRequest.objects.filter(
             requester=user, status=ServiceRequest.Status.COMPLETED
         )
+        .select_related("charge")
         .prefetch_related(entries)
         .order_by("-ended_at", "-created_at")[:MAX_HISTORY]
     )

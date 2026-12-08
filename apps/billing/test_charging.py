@@ -30,10 +30,8 @@ User = get_user_model()
 PRICING = dict(
     BILLING_TRIAL_CALLS=5,
     BILLING_TRIAL_CALL_MINUTES=10,
-    BILLING_LONG_CALL_MINUTES=120,
-    BILLING_LONG_CALL_MULTIPLIER=2,
     BILLING_MAX_SESSION_MINUTES=480,
-    INTERPRETER_SHARE_PERCENT=85,
+    INTERPRETER_RATE_PER_MINUTE=300,
     BILLING_LOW_MINUTES_WARNING=50,
     BILLING_RENEWAL_REMINDER_DAYS=7,
     BILLING_OVERDUE_GRACE_DAYS=14,
@@ -104,9 +102,9 @@ class WhoPaysTests(ChargingBase):
         charge = SessionCharge.objects.get(service_request=request)
         self.assertEqual((charge.payer, charge.institution), (SessionCharge.Payer.INSTITUTION, self.institution))
         self.assertEqual((charge.minutes, charge.units, charge.plan_rate), (20, 20, 350))
-        self.assertEqual(charge.interpreter_earning, 20 * 350 * 85 // 100)  # 5,950
+        self.assertEqual(charge.interpreter_earning, 20 * 300)  # a flat 300 a minute, whatever the plan
         entry = WalletEntry.objects.get(user=interpreter.user, service_request=request)
-        self.assertEqual((entry.amount, entry.kind), (5950, WalletEntry.Kind.SESSION_EARNING))
+        self.assertEqual((entry.amount, entry.kind), (6000, WalletEntry.Kind.SESSION_EARNING))
 
     def test_an_administrators_own_session_is_the_institutions_too(self):
         self.on_plan()
@@ -168,23 +166,18 @@ class TrialCallTests(ChargingBase):
     def test_the_interpreter_is_paid_for_the_free_trial_minutes_too(self):
         self.on_plan()
         request, interpreter = self.session(self.staff, minutes=6)
-        self.assertEqual(SessionCharge.objects.get(service_request=request).interpreter_earning, 6 * 400 * 85 // 100)
+        self.assertEqual(SessionCharge.objects.get(service_request=request).interpreter_earning, 6 * 300)
 
 
 class LongCallTests(ChargingBase):
-    def test_a_call_over_two_hours_counts_double_and_pays_double(self):
+    def test_a_call_over_two_hours_counts_each_minute_once(self):
+        # Long bookings are split into 2-hour blocks, each with its own interpreter: nothing counts double.
         self.on_plan(self.premium)
         self.use_up_trial()
         request, interpreter = self.session(self.staff, minutes=150)
         charge = SessionCharge.objects.get(service_request=request)
-        self.assertEqual((charge.multiplier, charge.units), (2, 300))
-        self.assertEqual(charge.interpreter_earning, 150 * 2 * 300 * 85 // 100)
-
-    def test_exactly_two_hours_is_not_a_long_call(self):
-        self.on_plan()
-        self.use_up_trial()
-        request, _ = self.session(self.staff, minutes=120)
-        self.assertEqual(SessionCharge.objects.get(service_request=request).multiplier, 1)
+        self.assertEqual((charge.multiplier, charge.units), (1, 150))
+        self.assertEqual(charge.interpreter_earning, 150 * 300)
 
     def test_a_call_left_running_counts_for_at_most_a_day(self):
         self.on_plan()
@@ -241,13 +234,13 @@ class UsageTests(ChargingBase):
         figures = (usage["included"], usage["extra"], usage["extra_charge"], usage["low"])
         self.assertEqual(figures, (0, 30, 12000, False))
 
-    def test_long_calls_are_counted_and_marked(self):
+    def test_long_calls_count_once(self):
         self.on_plan(self.premium)
         self.use_up_trial()
         self.session(self.staff, minutes=130)
         usage = self.get()
-        self.assertEqual((usage["used"], usage["long_calls"]), (260, 1))
-        self.assertTrue(usage["sessions"][0]["long_call"])
+        self.assertEqual((usage["used"], usage["long_calls"]), (130, 0))
+        self.assertFalse(usage["sessions"][0]["long_call"])
 
 
 class BackfillTests(ChargingBase):

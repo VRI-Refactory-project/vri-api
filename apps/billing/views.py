@@ -13,14 +13,21 @@ from rest_framework.views import APIView
 
 from apps.audit import services as audit
 from apps.audit.models import AuditLog
-from apps.core.permissions import IsAdminRole, IsApprovedInstitution, user_institution, user_staff_membership
+from apps.core.permissions import (
+    IsAdminRole,
+    IsApprovedInstitution,
+    IsDeafUser,
+    user_institution,
+    user_staff_membership,
+)
 
-from . import charging, company, pdf, services
+from . import charging, company, deaf_pricing, pdf, services
 from .models import BillingDetails, BillingPeriod, Invoice, Plan
 from .serializers import (
     WhtCertificateSerializer,
     UsageSerializer,
     BillingDetailsSerializer,
+    DeafRateSerializer,
     FdnSerializer,
     InvoiceSerializer,
     PlanSerializer,
@@ -70,6 +77,21 @@ class PlanListView(APIView):
     @extend_schema(tags=["Billing"], responses={200: PlanSerializer(many=True)})
     def get(self, request):
         return Response(PlanSerializer(services.active_plans(), many=True).data)
+
+
+class DeafRateView(APIView):
+    """What a Deaf user's own sessions cost: the Starter price per minute, and free trial calls left."""
+
+    permission_classes = [IsDeafUser]
+
+    @extend_schema(tags=["Billing"], responses={200: DeafRateSerializer})
+    def get(self, request):
+        data = {
+            "rate_per_minute": deaf_pricing.rate_per_minute(),
+            "trial_calls_left": deaf_pricing.trial_calls_left(request.user),
+            "trial_call_minutes": settings.BILLING_TRIAL_CALL_MINUTES,
+        }
+        return Response(DeafRateSerializer(data).data)
 
 
 class SubscriptionView(APIView):
@@ -248,8 +270,7 @@ class ProformaPdfView(APIView):
         price = plan.monthly_price
         included = f"{plan.minutes_per_month:,} minutes included" if plan.minutes_per_month else "no minutes included"
         description = (
-            f"{plan.name} plan, one month: {included}, then UGX {plan.rate_per_minute:,} per minute "
-            f"(calls over {settings.BILLING_LONG_CALL_MINUTES // 60} hours count double: 2 interpreters)"
+            f"{plan.name} plan, one month: {included}, then UGX {plan.rate_per_minute:,} per minute"
         )
         content = pdf.proforma_pdf(
             institution,

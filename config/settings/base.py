@@ -341,8 +341,6 @@ FLUTTERWAVE_WEBHOOK_HASH = env("FLUTTERWAVE_WEBHOOK_HASH", default="")
 # Whole UGX.
 WALLET_MIN_AMOUNT = env.int("WALLET_MIN_AMOUNT", default=1000)
 WALLET_MAX_TOPUP = env.int("WALLET_MAX_TOPUP", default=2000000)
-# The first minutes of every session a Deaf user has are free (shown on the My Payments page).
-SESSION_FREE_MINUTES = env.int("SESSION_FREE_MINUTES", default=5)
 
 # --- Billing: institution subscriptions and invoices (apps/billing) ---
 # SignConnect's own details, printed on every invoice. They are PLACEHOLDERS until the real ones are
@@ -369,14 +367,14 @@ BILLING_PAYMENT_TERMS_DAYS = env.int("BILLING_PAYMENT_TERMS_DAYS", default=14)
 # Every new institution gets this many free trial calls, once; each is free up to the minutes below.
 BILLING_TRIAL_CALLS = env.int("BILLING_TRIAL_CALLS", default=5)
 BILLING_TRIAL_CALL_MINUTES = env.int("BILLING_TRIAL_CALL_MINUTES", default=10)
-# Calls longer than this need two interpreters: every minute counts (and is charged) this many times.
-BILLING_LONG_CALL_MINUTES = env.int("BILLING_LONG_CALL_MINUTES", default=120)
-BILLING_LONG_CALL_MULTIPLIER = env.int("BILLING_LONG_CALL_MULTIPLIER", default=2)
 # A call left running never counts for more than a full day.
 BILLING_MAX_SESSION_MINUTES = env.int("BILLING_MAX_SESSION_MINUTES", default=480)
-# PLACEHOLDER until the client confirms: the interpreter's share of the plan's price per minute (the rest
-# is SignConnect's platform fee). It is paid into interpreters' wallets.
-INTERPRETER_SHARE_PERCENT = env.int("INTERPRETER_SHARE_PERCENT", default=85)
+# What an interpreter earns per minute, on institution sessions and Deaf users' own sessions alike, whatever
+# the package. Long bookings are split into BOOKING_BLOCK_MINUTES blocks with one interpreter
+# each, so no minute is ever paid or charged twice.
+INTERPRETER_RATE_PER_MINUTE = env.int("INTERPRETER_RATE_PER_MINUTE", default=300)
+# The most booked time one interpreter can be given on one day (8 hours).
+INTERPRETER_MAX_MINUTES_PER_DAY = env.int("INTERPRETER_MAX_MINUTES_PER_DAY", default=480)
 # The admins (and staff) are told when this many included minutes are left, and this many days before the
 # plan renews.
 BILLING_LOW_MINUTES_WARNING = env.int("BILLING_LOW_MINUTES_WARNING", default=50)
@@ -387,28 +385,9 @@ BILLING_OVERDUE_GRACE_DAYS = env.int("BILLING_OVERDUE_GRACE_DAYS", default=14)
 BILLING_EMERGENCY_CALLS_WHILE_BLOCKED = env.int("BILLING_EMERGENCY_CALLS_WHILE_BLOCKED", default=2)
 # Institutions without a plan (every approved one is put on the default plan, so normally none).
 BILLING_REQUIRE_PLAN = env.bool("BILLING_REQUIRE_PLAN", default=False)
-# --- Deaf users' own sessions: what a session costs (apps/billing/pricing.py) ---
-# From the VRI pricing model. Money is whole UGX. Change them in the .env, not in code.
-# What the interpreter earns for a session of each length ("minutes:earning", from the price list).
-# A session between two rows is priced in proportion; past the last row its per-minute rate carries on.
-PRICING_EARNINGS_BY_LENGTH = env(
-    "PRICING_EARNINGS_BY_LENGTH", default="15:25000,30:40000,60:70000"
-)
-PRICING_PLATFORM_FEE_PERCENT = env.int("PRICING_PLATFORM_FEE_PERCENT", default=15)
-PRICING_URGENT_SURCHARGE_PERCENT = env.int(
-    "PRICING_URGENT_SURCHARGE_PERCENT", default=30
-)
-PRICING_SPECIALISED_SURCHARGE_PERCENT = env.int(
-    "PRICING_SPECIALISED_SURCHARGE_PERCENT", default=20
-)
-PRICING_ROUND_UP_TO = env.int("PRICING_ROUND_UP_TO", default=1000)
-# The first minutes of every session cost the person nothing (SESSION_FREE_MINUTES, above).
-# The subsidy: people who registered by the end of the offer get a discount, and some free minutes a month.
-# BILLING_START_DATE (YYYY-MM-DD) is the day charging starts; empty means nobody is eligible yet.
-BILLING_START_DATE = env("BILLING_START_DATE", default="")
-SUBSIDY_OFFER_DAYS = env.int("SUBSIDY_OFFER_DAYS", default=15)
-SUBSIDY_DISCOUNT_PERCENT = env.int("SUBSIDY_DISCOUNT_PERCENT", default=50)
-SUBSIDY_FREE_MINUTES_PER_MONTH = env.int("SUBSIDY_FREE_MINUTES_PER_MONTH", default=60)
+# --- Deaf users' own sessions (apps/billing/deaf_pricing.py) ---
+# Every paid minute at the Starter plan's price per minute; no monthly packages for Deaf users. Every Deaf
+# user first gets BILLING_TRIAL_CALLS free trial calls of BILLING_TRIAL_CALL_MINUTES each.
 # How a Deaf user's session is collected when it ends: "" (off, the charge waits), "fake" (testing only,
 # no money moves) or later "flutterwave". Interpreters are only credited once the money is collected.
 SESSION_PAYMENT_PROVIDER = env("SESSION_PAYMENT_PROVIDER", default="")

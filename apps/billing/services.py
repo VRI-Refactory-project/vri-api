@@ -5,10 +5,10 @@ Pricing v2 follows the client's package pricing:
   minute charged), and can move to a plan with a monthly fee and minutes included (Standard, Premium).
 - Every new institution gets BILLING_TRIAL_CALLS free trial calls, each free up to
   BILLING_TRIAL_CALL_MINUTES (charging.py).
-- Minutes beyond the included ones are charged at the plan's price per minute. Calls over
-  BILLING_LONG_CALL_MINUTES need two interpreters and count BILLING_LONG_CALL_MULTIPLIER times.
+- Minutes beyond the included ones are charged at the plan's price per minute. Long bookings are split
+  into 2-hour blocks with one interpreter each, so every minute counts once.
 - Billing is monthly. When a month ends, one invoice: the minutes used beyond the included ones (with
-  each long call and the free trial calls listed), and the next month's fee in advance.
+  the free trial calls listed), and the next month's fee in advance.
 - Upgrading (to a higher fee) starts at once: the month so far is invoiced and a new month starts with
   the new plan's fee. Downgrading applies from the next month. Cancelling a plan with a fee moves the
   institution back to the default plan when the month ends: it never loses access.
@@ -371,13 +371,9 @@ def may_start_session(institution, *, emergency):
 # --- closing a month: what was used ---------------------------------------------------------------
 
 
-def _local_day(moment):
-    return timezone.localtime(moment).strftime("%d %b").lstrip("0")
-
-
 def usage_lines(subscription, start, end):
     """The invoice lines for the minutes used between `start` and `end` on this subscription's terms:
-    minutes beyond the included ones at the plan's rate, each long call and the free trial calls listed.
+    minutes beyond the included ones at the plan's rate, and the free trial calls listed.
     Returns (lines, used units, minutes over)."""
     charges = list(
         SessionCharge.objects.filter(
@@ -397,17 +393,6 @@ def usage_lines(subscription, start, end):
             )
         else:
             lines.append((f"Minutes used, {period}", extra, rate))
-    for charge in charges:
-        if charge.multiplier > 1:
-            lines.append(
-                (
-                    f"Long call on {_local_day(charge.ended_at)} (over "
-                    f"{settings.BILLING_LONG_CALL_MINUTES // 60} hours, {charge.multiplier} interpreters): "
-                    f"{charge.minutes:,} minutes, counted as {charge.units:,}",
-                    1,
-                    0,
-                )
-            )
     trial = [c for c in charges if c.trial]
     if trial:
         free = sum(c.free_minutes for c in trial)

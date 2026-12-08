@@ -28,9 +28,7 @@ def book_raw(test, duration, at=time(8, 0)):
 
 class SplitIntoBlocksTests(SchedulingBase):
     def test_a_short_booking_is_one_block(self):
-        self.assertEqual(
-            scheduling.split_into_blocks(self.day, time(10, 0), 90), [(self.day, time(10, 0), 90)]
-        )
+        self.assertEqual(scheduling.split_into_blocks(self.day, time(10, 0), 90), [(self.day, time(10, 0), 90)])
 
     def test_exactly_two_hours_is_one_block(self):
         self.assertEqual(len(scheduling.split_into_blocks(self.day, time(10, 0), 120)), 1)
@@ -203,3 +201,50 @@ class RescheduleLengthTests(SchedulingBase):
             scheduling.reschedule_session(
                 booking.pk, self.deaf, day=self.day + timedelta(days=1), at=time(10, 0), duration=180
             )
+
+
+@override_settings(INTERPRETER_MAX_MINUTES_PER_DAY=480)
+class DailyLimitTests(SchedulingBase):
+    """An interpreter is given at most 8 hours of booked sessions a day."""
+
+    def setUp(self):
+        super().setUp()
+        self.interpreter = free_interpreter(self.day)  # works 08:00-17:00
+        for hour in (8, 10, 12, 14):  # four 2-hour blocks: 8 hours
+            booking = self.book(at=time(hour, 0), duration=120, session_type="other", by=make_user(User.Role.DEAF_HOH))
+            scheduling.accept_offer(booking.pk, self.interpreter)
+        self.extra = self.book(at=time(16, 0), duration=60, session_type="other", by=make_user(User.Role.DEAF_HOH))
+
+    def test_eight_hours_are_counted(self):
+        self.assertEqual(scheduling.booked_minutes_on(self.interpreter, self.day), 480)
+        self.assertTrue(scheduling.over_daily_limit(self.interpreter, self.extra))
+
+    def test_another_day_is_not_affected(self):
+        other = self.book(
+            at=time(10, 0),
+            duration=60,
+            session_type="other",
+            day=self.day + timedelta(days=1),
+            by=make_user(User.Role.DEAF_HOH),
+        )
+        self.assertFalse(scheduling.over_daily_limit(self.interpreter, other))
+
+    def test_a_full_day_interpreter_is_not_offered_more(self):
+        self.assertNotIn(self.interpreter, scheduling.candidates_for(self.extra))
+        offered = ScheduledSessionOffer.objects.filter(session=self.extra, interpreter=self.interpreter)
+        self.assertFalse(offered.exists())
+
+    def test_under_the_limit_is_fine(self):
+        with override_settings(INTERPRETER_MAX_MINUTES_PER_DAY=600):
+            self.assertIn(self.interpreter, scheduling.candidates_for(self.extra))
+
+    def test_accepting_past_the_limit_is_refused(self):
+        ScheduledSessionOffer.objects.create(
+            session=self.extra, interpreter=self.interpreter, offered_at=self.extra.created_at
+        )
+        with self.assertRaisesMessage(scheduling.BookingNotAvailable, "at most 8 hours"):
+            scheduling.accept_offer(self.extra.pk, self.interpreter)
+
+    def test_an_admin_cannot_assign_past_the_limit(self):
+        with self.assertRaisesMessage(scheduling.BookingNotAvailable, "at most 8 hours"):
+            scheduling.assign_session(self.extra.pk, self.interpreter)

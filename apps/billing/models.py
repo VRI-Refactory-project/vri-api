@@ -218,7 +218,7 @@ class SessionCharge(models.Model):
 
     Written once when the session ends and never changed, so a later change of rates or plans does not
     alter past sessions. Whoever started the call pays: staff (or an administrator) of an institution
-    use the institution's plan minutes; a Deaf user pays for their own sessions (pricing.quote, collected
+    use the institution's plan minutes; a Deaf user pays for their own sessions (deaf_pricing.price, collected
     from their mobile money number).
     """
 
@@ -261,7 +261,9 @@ class SessionCharge(models.Model):
     earning_entry = models.OneToOneField(
         "wallet.WalletEntry", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
     )
-    # --- a Deaf user's own session (pricing.quote, written once with the session) ---
+    # --- a Deaf user's own session (deaf_pricing.price, written once with the session) ---
+    # first_session, eligible_for_subsidy, subsidised_minutes and subsidy_cost are from the old price list,
+    # kept so sessions charged before the Starter rate still read.
     # free_minutes (above) is shared: an institution's free trial minutes, or a Deaf user's free minutes.
     deaf_user = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+"
@@ -287,6 +289,7 @@ class SessionCharge(models.Model):
     )
     payment_reference = models.CharField(max_length=64, blank=True)
     payment_provider_ref = models.CharField(max_length=64, blank=True)
+    payment_network = models.CharField(max_length=12, blank=True)  # the mobile money network last tried
     payment_message = models.CharField(max_length=200, blank=True)
     paid_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
