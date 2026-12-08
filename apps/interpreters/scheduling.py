@@ -186,6 +186,25 @@ def _confirmed_around(session, profile):
     ).exclude(pk=session.pk)
 
 
+def booked_minutes_on(profile, day, *, exclude=None):
+    """The interpreter's confirmed booked minutes on one day (by the day each session starts)."""
+    sessions = ScheduledSession.objects.filter(interpreter=profile, status=Status.CONFIRMED, date=day)
+    if exclude is not None:
+        sessions = sessions.exclude(pk=exclude.pk)
+    return sum(sessions.values_list("duration", flat=True))
+
+
+def over_daily_limit(profile, session):
+    """True when taking this session would give the interpreter more than INTERPRETER_MAX_MINUTES_PER_DAY
+    of booked time that day (8 hours)."""
+    booked = booked_minutes_on(profile, session.date, exclude=session)
+    return booked + session.duration > settings.INTERPRETER_MAX_MINUTES_PER_DAY
+
+
+def _daily_limit_text():
+    return f"at most {settings.INTERPRETER_MAX_MINUTES_PER_DAY // 60} hours of booked sessions a day"
+
+
 def is_free_for(profile, session):
     """True when the interpreter works through the whole slot and has no other confirmed booking in it.
 

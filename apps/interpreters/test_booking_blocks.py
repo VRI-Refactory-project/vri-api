@@ -28,9 +28,7 @@ def book_raw(test, duration, at=time(8, 0)):
 
 class SplitIntoBlocksTests(SchedulingBase):
     def test_a_short_booking_is_one_block(self):
-        self.assertEqual(
-            scheduling.split_into_blocks(self.day, time(10, 0), 90), [(self.day, time(10, 0), 90)]
-        )
+        self.assertEqual(scheduling.split_into_blocks(self.day, time(10, 0), 90), [(self.day, time(10, 0), 90)])
 
     def test_exactly_two_hours_is_one_block(self):
         self.assertEqual(len(scheduling.split_into_blocks(self.day, time(10, 0), 120)), 1)
@@ -203,3 +201,30 @@ class RescheduleLengthTests(SchedulingBase):
             scheduling.reschedule_session(
                 booking.pk, self.deaf, day=self.day + timedelta(days=1), at=time(10, 0), duration=180
             )
+
+
+@override_settings(INTERPRETER_MAX_MINUTES_PER_DAY=480)
+class DailyLimitTests(SchedulingBase):
+    """An interpreter is given at most 8 hours of booked sessions a day."""
+
+    def setUp(self):
+        super().setUp()
+        self.interpreter = free_interpreter(self.day)  # works 08:00-17:00
+        for hour in (8, 10, 12, 14):  # four 2-hour blocks: 8 hours
+            booking = self.book(at=time(hour, 0), duration=120, session_type="other", by=make_user(User.Role.DEAF_HOH))
+            scheduling.accept_offer(booking.pk, self.interpreter)
+        self.extra = self.book(at=time(16, 0), duration=60, session_type="other", by=make_user(User.Role.DEAF_HOH))
+
+    def test_eight_hours_are_counted(self):
+        self.assertEqual(scheduling.booked_minutes_on(self.interpreter, self.day), 480)
+        self.assertTrue(scheduling.over_daily_limit(self.interpreter, self.extra))
+
+    def test_another_day_is_not_affected(self):
+        other = self.book(
+            at=time(10, 0),
+            duration=60,
+            session_type="other",
+            day=self.day + timedelta(days=1),
+            by=make_user(User.Role.DEAF_HOH),
+        )
+        self.assertFalse(scheduling.over_daily_limit(self.interpreter, other))

@@ -376,6 +376,8 @@ BILLING_MAX_SESSION_MINUTES = env.int("BILLING_MAX_SESSION_MINUTES", default=480
 # move to the packages too. Long bookings are split into BOOKING_BLOCK_MINUTES blocks with one interpreter
 # each, so no minute is ever paid or charged twice.
 INTERPRETER_RATE_PER_MINUTE = env.int("INTERPRETER_RATE_PER_MINUTE", default=300)
+# The most booked time one interpreter can be given on one day (8 hours).
+INTERPRETER_MAX_MINUTES_PER_DAY = env.int("INTERPRETER_MAX_MINUTES_PER_DAY", default=480)
 # The admins (and staff) are told when this many included minutes are left, and this many days before the
 # plan renews.
 BILLING_LOW_MINUTES_WARNING = env.int("BILLING_LOW_MINUTES_WARNING", default=50)
