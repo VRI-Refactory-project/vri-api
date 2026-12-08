@@ -369,14 +369,12 @@ BILLING_PAYMENT_TERMS_DAYS = env.int("BILLING_PAYMENT_TERMS_DAYS", default=14)
 # Every new institution gets this many free trial calls, once; each is free up to the minutes below.
 BILLING_TRIAL_CALLS = env.int("BILLING_TRIAL_CALLS", default=5)
 BILLING_TRIAL_CALL_MINUTES = env.int("BILLING_TRIAL_CALL_MINUTES", default=10)
-# Calls longer than this need two interpreters: every minute counts (and is charged) this many times.
-BILLING_LONG_CALL_MINUTES = env.int("BILLING_LONG_CALL_MINUTES", default=120)
-BILLING_LONG_CALL_MULTIPLIER = env.int("BILLING_LONG_CALL_MULTIPLIER", default=2)
 # A call left running never counts for more than a full day.
 BILLING_MAX_SESSION_MINUTES = env.int("BILLING_MAX_SESSION_MINUTES", default=480)
 # What an interpreter earns per minute on institution sessions (the client's package pricing), whatever the
 # institution's package. Deaf users' own sessions still pay from the price list (pricing.py) until Deaf users
-# move to the packages too.
+# move to the packages too. Long bookings are split into BOOKING_BLOCK_MINUTES blocks with one interpreter
+# each, so no minute is ever paid or charged twice.
 INTERPRETER_RATE_PER_MINUTE = env.int("INTERPRETER_RATE_PER_MINUTE", default=300)
 # The admins (and staff) are told when this many included minutes are left, and this many days before the
 # plan renews.

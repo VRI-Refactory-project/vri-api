@@ -236,17 +236,17 @@ class MonthlyInvoiceTests(BillingBase):
         self.assertEqual((invoice.kind, invoice.subtotal), (Invoice.Kind.OVERAGE, 12_000))
         self.assertTrue(self.lines(invoice)[0][0].startswith("Minutes used"))
 
-    def test_long_calls_and_free_trial_calls_are_listed_at_no_charge(self):
+    def test_free_trial_calls_are_listed_at_no_charge_and_long_calls_count_once(self):
         sub = self.on_plan()
         self.session(self.staff, minutes=8)  # a trial call, free
         for _ in range(4):
             self.session(self.staff, minutes=1)
-        self.session(self.staff, minutes=130)  # long: counts 260
+        self.session(self.staff, minutes=130)  # long: still counts 130
         self.close_month(sub)
         lines = self.lines(Invoice.objects.get())
         self.assertFalse(any(d.startswith("Long call on") for d, *_ in lines))
         self.assertTrue(any(d.startswith("Free trial calls: 5 calls") and amount == 0 for d, _, _, amount in lines))
-        self.assertEqual(Invoice.objects.get().subtotal, 260 * 400)
+        self.assertEqual(Invoice.objects.get().subtotal, 130 * 400)
 
     def test_a_month_is_invoiced_once(self):
         sub = self.on_plan(self.standard)

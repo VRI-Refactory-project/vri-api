@@ -12,12 +12,11 @@ For an institution session:
   at least 1), never more than BILLING_MAX_SESSION_MINUTES (a call left running);
 - one of the institution's first BILLING_TRIAL_CALLS sessions is a free trial call: its first
   BILLING_TRIAL_CALL_MINUTES cost nothing (a shorter call still uses up a trial call);
-- a call longer than BILLING_LONG_CALL_MINUTES needs two interpreters: every minute counts
-  BILLING_LONG_CALL_MULTIPLIER times;
-- units = (minutes - free minutes) x multiplier: what counts against the plan's included minutes, then is
-  charged at the plan's price per minute (the monthly invoice, services.py);
-- the interpreters earn INTERPRETER_RATE_PER_MINUTE for minutes x multiplier, whatever the plan (the free
-  trial minutes included: the platform covers them), paid into their wallets once.
+- units = minutes - free minutes: what counts against the plan's included minutes, then is charged at the
+  plan's price per minute (the monthly invoice, services.py). A long booking is split into 2-hour blocks,
+  each its own session with one interpreter, so no minute counts twice;
+- the interpreter earns INTERPRETER_RATE_PER_MINUTE for every minute, whatever the plan (the free trial
+  minutes included: the platform covers them), paid into their wallet once.
 """
 
 import logging
@@ -45,11 +44,6 @@ def session_minutes(service_request):
     return min(minutes, settings.BILLING_MAX_SESSION_MINUTES)
 
 
-def multiplier_for(minutes):
-    """Calls over the long-call length need two interpreters and count double."""
-    return settings.BILLING_LONG_CALL_MULTIPLIER if minutes > settings.BILLING_LONG_CALL_MINUTES else 1
-
-
 def _participants(service_request):
     video = getattr(service_request, "video_session", None)
     if video is None:
@@ -65,9 +59,9 @@ def _plan_rate(institution):
     return plan.rate_per_minute if plan else 0
 
 
-def interpreter_earning(minutes, multiplier):
-    """What the interpreters earn for a session, in whole UGX: a flat rate per minute."""
-    return minutes * multiplier * settings.INTERPRETER_RATE_PER_MINUTE
+def interpreter_earning(minutes):
+    """What the interpreter earns for a session this long, in whole UGX."""
+    return minutes * settings.INTERPRETER_RATE_PER_MINUTE
 
 
 def _pay_interpreter(charge, now):
@@ -81,8 +75,7 @@ def _pay_interpreter(charge, now):
         status=WalletEntry.Status.COMPLETED,
         amount=charge.interpreter_earning,
         reference=f"earning-{charge.service_request_id}",
-        description=f"Session earning: {charge.minutes} min"
-        + (f" ({charge.multiplier} interpreters' rate)" if charge.multiplier > 1 else ""),
+        description=f"Session earning: {charge.minutes} min",
         service_request_id=charge.service_request_id,
         completed_at=now,
     )
@@ -105,7 +98,6 @@ def charge_session(service_request, *, pay_interpreter=True, now=None):
         return _charge_deaf_user(service_request, now)  # a Deaf user's own session: they pay
 
     minutes = session_minutes(service_request)
-    multiplier = multiplier_for(minutes)
     interpreter = service_request.interpreter.user if service_request.interpreter_id else None
     try:
         with transaction.atomic():
@@ -123,13 +115,13 @@ def charge_session(service_request, *, pay_interpreter=True, now=None):
                 emergency=service_request.priority == ServiceRequest.Priority.EMERGENCY,
                 trial=trial,
                 free_minutes=free,
-                multiplier=multiplier,
-                units=(minutes - free) * multiplier,
+                multiplier=1,
+                units=minutes - free,
                 plan_rate=rate,
                 participants=_participants(service_request),
                 interpreter=interpreter,
                 interpreter_rate=settings.INTERPRETER_RATE_PER_MINUTE,
-                interpreter_earning=interpreter_earning(minutes, multiplier) if interpreter else 0,
+                interpreter_earning=interpreter_earning(minutes) if interpreter else 0,
             )
             if pay_interpreter and interpreter and charge.interpreter_earning:
                 _pay_interpreter(charge, now)

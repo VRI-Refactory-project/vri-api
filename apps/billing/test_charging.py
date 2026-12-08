@@ -30,8 +30,6 @@ User = get_user_model()
 PRICING = dict(
     BILLING_TRIAL_CALLS=5,
     BILLING_TRIAL_CALL_MINUTES=10,
-    BILLING_LONG_CALL_MINUTES=120,
-    BILLING_LONG_CALL_MULTIPLIER=2,
     BILLING_MAX_SESSION_MINUTES=480,
     INTERPRETER_RATE_PER_MINUTE=300,
     BILLING_LOW_MINUTES_WARNING=50,
@@ -172,19 +170,14 @@ class TrialCallTests(ChargingBase):
 
 
 class LongCallTests(ChargingBase):
-    def test_a_call_over_two_hours_counts_double_and_pays_double(self):
+    def test_a_call_over_two_hours_counts_each_minute_once(self):
+        # Long bookings are split into 2-hour blocks, each with its own interpreter: nothing counts double.
         self.on_plan(self.premium)
         self.use_up_trial()
         request, interpreter = self.session(self.staff, minutes=150)
         charge = SessionCharge.objects.get(service_request=request)
-        self.assertEqual((charge.multiplier, charge.units), (2, 300))
-        self.assertEqual(charge.interpreter_earning, 150 * 2 * 300)
-
-    def test_exactly_two_hours_is_not_a_long_call(self):
-        self.on_plan()
-        self.use_up_trial()
-        request, _ = self.session(self.staff, minutes=120)
-        self.assertEqual(SessionCharge.objects.get(service_request=request).multiplier, 1)
+        self.assertEqual((charge.multiplier, charge.units), (1, 150))
+        self.assertEqual(charge.interpreter_earning, 150 * 300)
 
     def test_a_call_left_running_counts_for_at_most_a_day(self):
         self.on_plan()
@@ -241,13 +234,13 @@ class UsageTests(ChargingBase):
         figures = (usage["included"], usage["extra"], usage["extra_charge"], usage["low"])
         self.assertEqual(figures, (0, 30, 12000, False))
 
-    def test_long_calls_are_counted_and_marked(self):
+    def test_long_calls_count_once(self):
         self.on_plan(self.premium)
         self.use_up_trial()
         self.session(self.staff, minutes=130)
         usage = self.get()
-        self.assertEqual((usage["used"], usage["long_calls"]), (260, 1))
-        self.assertTrue(usage["sessions"][0]["long_call"])
+        self.assertEqual((usage["used"], usage["long_calls"]), (130, 0))
+        self.assertFalse(usage["sessions"][0]["long_call"])
 
 
 class BackfillTests(ChargingBase):
