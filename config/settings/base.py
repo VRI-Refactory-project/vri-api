@@ -355,30 +355,34 @@ SIGNCONNECT_BANK_ACCOUNT_NAME = env("SIGNCONNECT_BANK_ACCOUNT_NAME", default="")
 SIGNCONNECT_BANK_ACCOUNT_NUMBER = env("SIGNCONNECT_BANK_ACCOUNT_NUMBER", default="")
 SIGNCONNECT_BANK_BRANCH = env("SIGNCONNECT_BANK_BRANCH", default="")
 SIGNCONNECT_BANK_SWIFT = env("SIGNCONNECT_BANK_SWIFT", default="")
-# Uganda's standard VAT rate. Plan prices are VAT-exclusive; VAT is added on the invoice.
-BILLING_VAT_PERCENT = env.int("BILLING_VAT_PERCENT", default=18)
+# SignConnect is not VAT registered: invoices charge no VAT. Institutions that withhold tax (government,
+# large companies, NGOs) may deduct this percentage and pay it to URA, then send SignConnect the WHT
+# certificate; the invoice is still paid in full (bank payment + withholding tax).
+BILLING_WHT_PERCENT = env.int("BILLING_WHT_PERCENT", default=6)
 BILLING_PAYMENT_TERMS_DAYS = env.int("BILLING_PAYMENT_TERMS_DAYS", default=14)
-# An institution's first subscription starts with a free trial (money-back guarantee), once only.
-BILLING_TRIAL_DAYS = env.int("BILLING_TRIAL_DAYS", default=7)
-BILLING_TRIAL_MINUTES = env.int("BILLING_TRIAL_MINUTES", default=60)  # enforced once usage is counted
-# The renewal invoice goes out this many days before a period ends.
-BILLING_RENEWAL_NOTICE_DAYS = env.int("BILLING_RENEWAL_NOTICE_DAYS", default=5)
-# Batch 2 (usage and the charging rule, apps/billing/charging.py). PLACEHOLDER rate until the real one is
-# agreed: it is paid into interpreters' wallets, so change it here (the .env) before it goes live.
-INTERPRETER_RATE_PER_MINUTE = env.int("INTERPRETER_RATE_PER_MINUTE", default=250)
-# One session never counts for more than this, like the Analytics page (a call left running).
-BILLING_MAX_SESSION_MINUTES = env.int("BILLING_MAX_SESSION_MINUTES", default=120)
-# Batch 3 (limits, overage, top-ups, apps/billing/limits.py). Emergencies are never limited by any of these.
-# Institutions without a plan may still use SignConnect until this is turned on (after they have been told).
-BILLING_REQUIRE_PLAN = env.bool("BILLING_REQUIRE_PLAN", default=False)
-# An invoice this many days past its due date limits the institution to emergencies until it is paid.
+# --- Institution billing, pricing v2 (the client's package pricing; apps/billing) ---
+# Plans (fee, included minutes, price per minute) are set on the admin Billing page, not here.
+# Every new institution gets this many free trial calls, once; each is free up to the minutes below.
+BILLING_TRIAL_CALLS = env.int("BILLING_TRIAL_CALLS", default=5)
+BILLING_TRIAL_CALL_MINUTES = env.int("BILLING_TRIAL_CALL_MINUTES", default=10)
+# Calls longer than this need two interpreters: every minute counts (and is charged) this many times.
+BILLING_LONG_CALL_MINUTES = env.int("BILLING_LONG_CALL_MINUTES", default=120)
+BILLING_LONG_CALL_MULTIPLIER = env.int("BILLING_LONG_CALL_MULTIPLIER", default=2)
+# A call left running never counts for more than a full day.
+BILLING_MAX_SESSION_MINUTES = env.int("BILLING_MAX_SESSION_MINUTES", default=480)
+# PLACEHOLDER until the client confirms: the interpreter's share of the plan's price per minute (the rest
+# is SignConnect's platform fee). It is paid into interpreters' wallets.
+INTERPRETER_SHARE_PERCENT = env.int("INTERPRETER_SHARE_PERCENT", default=85)
+# The admins (and staff) are told when this many included minutes are left, and this many days before the
+# plan renews.
+BILLING_LOW_MINUTES_WARNING = env.int("BILLING_LOW_MINUTES_WARNING", default=50)
+BILLING_RENEWAL_REMINDER_DAYS = env.int("BILLING_RENEWAL_REMINDER_DAYS", default=7)
+# An invoice this many days past its due date pauses normal calls until it is paid...
 BILLING_OVERDUE_GRACE_DAYS = env.int("BILLING_OVERDUE_GRACE_DAYS", default=14)
-# PLACEHOLDER price per minute over the plan (whole UGX, VAT-exclusive).
-BILLING_OVERAGE_RATE_PER_MINUTE = env.int("BILLING_OVERAGE_RATE_PER_MINUTE", default=600)
-# PLACEHOLDER top-up packs: "minutes:price" pairs (whole UGX, VAT-exclusive), comma separated.
-BILLING_TOPUP_PACKS = env("BILLING_TOPUP_PACKS", default="100:55000,500:250000")
-# The usage alert before the minutes run out (percent of the month's minutes).
-BILLING_USAGE_WARNING_PERCENT = env.int("BILLING_USAGE_WARNING_PERCENT", default=80)
+# ...and only this many emergency calls can be made until then (the client's concern: misuse).
+BILLING_EMERGENCY_CALLS_WHILE_BLOCKED = env.int("BILLING_EMERGENCY_CALLS_WHILE_BLOCKED", default=2)
+# Institutions without a plan (every approved one is put on the default plan, so normally none).
+BILLING_REQUIRE_PLAN = env.bool("BILLING_REQUIRE_PLAN", default=False)
 # --- Deaf users' own sessions: what a session costs (apps/billing/pricing.py) ---
 # From the VRI pricing model. Money is whole UGX. Change them in the .env, not in code.
 # What the interpreter earns for a session of each length ("minutes:earning", from the price list).

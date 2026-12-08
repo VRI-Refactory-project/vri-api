@@ -15,13 +15,13 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         result = sweep()
         result.update(scheduling.sweep())
-        # Institution billing: trials ending, renewal invoices, new periods, overdue invoices.
+        # Institution billing: plans for newly approved institutions, monthly invoices, overdue invoices,
+        # paused calls and renewal reminders.
         billing_counts = billing.sweep()
         self.stdout.write(
             "expired={expired} offered={offered} failed={failed} "
             "scheduled_offered={scheduled_offered} reminders_sent={reminders_sent} no_shows={no_shows}".format(
                 **result
             )
-            + " billing: trials_ended={trials_ended} renewals_issued={renewals_issued} "
-            "periods_started={periods_started} ended={ended} overdue={overdue}".format(**billing_counts)
+            + " billing: " + " ".join(f"{key}={value}" for key, value in billing_counts.items())
         )

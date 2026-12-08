@@ -52,6 +52,7 @@ class AuditLog(models.Model):
         INVOICE_CANCELLED = "invoice_cancelled", "Administrator cancelled an invoice"
         INVOICE_FDN_RECORDED = "invoice_fdn_recorded", "Administrator recorded an invoice's EFRIS number"
         TOPUP_BOUGHT = "topup_bought", "Institution bought extra minutes"
+        INVOICE_WHT_CERTIFICATE = "invoice_wht_certificate", "Administrator recorded a WHT certificate"
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

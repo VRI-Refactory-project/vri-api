@@ -1,6 +1,7 @@
 """Billing endpoints. Institution administrators manage their own institution's subscription and see its
 invoices; SignConnect administrators manage plans and all invoices. Staff never see billing at all."""
 
+from django.conf import settings
 from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -14,12 +15,10 @@ from apps.audit import services as audit
 from apps.audit.models import AuditLog
 from apps.core.permissions import IsAdminRole, IsApprovedInstitution, user_institution, user_staff_membership
 
-from . import charging, company, limits, pdf, services
-from .models import BillingDetails, BillingPeriod, Invoice, Plan, Subscription, TopUp
+from . import charging, company, pdf, services
+from .models import BillingDetails, BillingPeriod, Invoice, Plan
 from .serializers import (
-    BuyTopUpSerializer,
-    TopUpSerializer,
-    TopUpsSerializer,
+    WhtCertificateSerializer,
     UsageSerializer,
     BillingDetailsSerializer,
     FdnSerializer,
@@ -81,11 +80,20 @@ class SubscriptionView(APIView):
     @extend_schema(tags=["Billing"], responses={200: SubscriptionSerializer})
     def get(self, request):
         institution = user_institution(request.user)
-        subscription = services.current_subscription(institution)
+        # Every approved institution is on a plan: put it on the default one now if the sweep has not yet.
+        subscription = services.ensure_default_subscription(institution) or services.current_subscription(
+            institution
+        )
+        used = services.trial_calls_used(institution)
         return Response(
             {
                 "subscription": SubscriptionSerializer(subscription).data if subscription else None,
-                "trial_available": not services.has_had_trial(institution),
+                "trial": {
+                    "calls_total": settings.BILLING_TRIAL_CALLS,
+                    "calls_used": min(used, settings.BILLING_TRIAL_CALLS),
+                    "calls_left": max(0, settings.BILLING_TRIAL_CALLS - used),
+                    "minutes_per_call": settings.BILLING_TRIAL_CALL_MINUTES,
+                },
             }
         )
 
@@ -193,52 +201,6 @@ class UsageView(APIView):
         return Response({"usage": UsageSerializer(data).data if data else None})
 
 
-class TopUpsView(APIView):
-    """Extra minutes (batch 3): GET the packs and this period's purchases; POST {"minutes": n} to buy a
-    pack. The minutes are added at once and invoiced at once (bank transfer, due in the usual days)."""
-
-    permission_classes = [IsInstitutionBillingAdmin]
-
-    def _state(self, institution):
-        subscription = services.current_subscription(institution)
-        reason = ""
-        if subscription is None:
-            reason = "Choose a plan first."
-        elif subscription.status == Subscription.Status.TRIAL:
-            reason = "Extra minutes can be bought once the free trial has ended."
-        bought = (
-            TopUp.objects.filter(
-                subscription=subscription, created_at__gte=subscription.current_period_start
-            ).select_related("invoice")
-            if subscription
-            else TopUp.objects.none()
-        )
-        return {
-            "packs": limits.topup_packs(),
-            "available": not reason,
-            "reason": reason,
-            "vat_percent": company.company_details()["vat_percent"],
-            "bought": [TopUpSerializer(t).data for t in bought],
-        }
-
-    @extend_schema(tags=["Billing"], responses={200: TopUpsSerializer})
-    def get(self, request):
-        return Response(self._state(user_institution(request.user)))
-
-    @extend_schema(tags=["Billing"], request=BuyTopUpSerializer, responses={201: TopUpSerializer})
-    def post(self, request):
-        body = BuyTopUpSerializer(data=request.data)
-        body.is_valid(raise_exception=True)
-        subscription = services.current_subscription(user_institution(request.user))
-        if subscription is None:
-            raise ValidationError({"detail": "Choose a plan first."})
-        try:
-            topup = limits.buy_topup(subscription, body.validated_data["minutes"], request.user, request=request)
-        except services.BillingError as error:
-            raise _error(error) from None
-        return Response(TopUpSerializer(topup).data, status=201)
-
-
 class InvoiceListView(APIView):
     permission_classes = [IsInstitutionBillingAdmin]
 
@@ -263,7 +225,7 @@ class InvoicePdfView(APIView):
 
 
 class ProformaPdfView(APIView):
-    """A quote for a plan (?plan=<id>&period=monthly|annual), so the institution can raise a purchase order."""
+    """A quote for a plan (?plan=<id>), so the institution can raise a purchase order. Billing is monthly."""
 
     permission_classes = [IsInstitutionBillingAdmin]
 
@@ -271,20 +233,24 @@ class ProformaPdfView(APIView):
         tags=["Billing"],
         parameters=[
             OpenApiParameter("plan", OpenApiTypes.INT),
-            OpenApiParameter("period", OpenApiTypes.STR, enum=BillingPeriod.values),
+            OpenApiParameter("period", OpenApiTypes.STR, enum=[BillingPeriod.MONTHLY]),
         ],
         responses={(200, "application/pdf"): OpenApiTypes.BINARY},
     )
     def get(self, request):
-        plan_id, period = request.query_params.get("plan", ""), request.query_params.get("period", "")
-        if not plan_id.isdigit() or period not in BillingPeriod.values:
-            raise ValidationError({"detail": "Give a plan and a period (monthly or annual)."})
+        plan_id = request.query_params.get("plan", "")
+        period = BillingPeriod.MONTHLY
+        if not plan_id.isdigit():
+            raise ValidationError({"detail": "Give a plan."})
         plan = get_object_or_404(Plan, pk=int(plan_id), is_active=True)
         institution = user_institution(request.user)
         bill_to = services._bill_to(institution)
-        price = plan.price_for(period)
-        label = "annual" if period == BillingPeriod.ANNUAL else "monthly"
-        description = f"{plan.name} plan ({label}): {plan.minutes_per_month:,} minutes per month"
+        price = plan.monthly_price
+        included = f"{plan.minutes_per_month:,} minutes included" if plan.minutes_per_month else "no minutes included"
+        description = (
+            f"{plan.name} plan, one month: {included}, then UGX {plan.rate_per_minute:,} per minute "
+            f"(calls over {settings.BILLING_LONG_CALL_MINUTES // 60} hours count double: 2 interpreters)"
+        )
         content = pdf.proforma_pdf(
             institution,
             {k.replace("bill_to_", ""): v for k, v in bill_to.items()},
@@ -292,8 +258,6 @@ class ProformaPdfView(APIView):
             period,
             description,
             price,
-            company.company_details()["vat_percent"],
-            services.vat_for(price),
         )
         return _pdf_response(content, f"SignConnect-proforma-{plan.name}-{period}.pdf")
 
@@ -336,14 +300,15 @@ class AdminPlanDetailView(APIView):
 
 
 class AdminInvoiceListView(APIView):
-    """All invoices, newest first. ?status=issued|paid|overdue|cancelled, ?search= number or institution."""
+    """All invoices, newest first. ?status=issued|paid|overdue|cancelled|wht_due (paid, WHT certificate still
+    to come), ?search= number or institution."""
 
     permission_classes = [IsAdminRole]
 
     @extend_schema(
         tags=["Billing admin"],
         parameters=[
-            OpenApiParameter("status", OpenApiTypes.STR, enum=Invoice.Status.values),
+            OpenApiParameter("status", OpenApiTypes.STR, enum=[*Invoice.Status.values, "wht_due"]),
             OpenApiParameter("search", OpenApiTypes.STR),
         ],
         responses={200: InvoiceSerializer(many=True)},
@@ -351,9 +316,12 @@ class AdminInvoiceListView(APIView):
     def get(self, request):
         invoices = Invoice.objects.select_related("institution").prefetch_related("lines")
         status = request.query_params.get("status", "")
-        if status:
+        if status == "wht_due":
+            invoices = invoices.filter(status=Invoice.Status.PAID, wht_amount__gt=0, wht_certificate="")
+        elif status:
             if status not in Invoice.Status.values:
-                raise ValidationError({"status": [f"Give one of: {', '.join(Invoice.Status.values)}."]})
+                choices = ", ".join([*Invoice.Status.values, "wht_due"])
+                raise ValidationError({"status": [f"Give one of: {choices}."]})
             invoices = invoices.filter(status=status)
         search = request.query_params.get("search", "").strip()
         if search:
@@ -390,7 +358,29 @@ class AdminMarkPaidView(_AdminInvoiceAction):
         return super().post(request, pk)
 
     def act(self, invoice, data, request):
-        return services.mark_paid(invoice, data["reference"], request.user, request=request)
+        return services.mark_paid(
+            invoice,
+            data["reference"],
+            request.user,
+            amount_received=data.get("amount_received"),
+            wht_amount=data.get("wht_amount", 0),
+            wht_certificate=data.get("wht_certificate", ""),
+            paid_on=data.get("paid_on"),
+            request=request,
+        )
+
+
+class AdminWhtCertificateView(_AdminInvoiceAction):
+    """Add the WHT certificate number of a paid invoice, once it arrives."""
+
+    body = WhtCertificateSerializer
+
+    @extend_schema(tags=["Billing admin"], request=WhtCertificateSerializer, responses={200: InvoiceSerializer})
+    def post(self, request, pk):
+        return super().post(request, pk)
+
+    def act(self, invoice, data, request):
+        return services.record_wht_certificate(invoice, data["certificate"], request.user, request=request)
 
 
 class AdminRecordFdnView(_AdminInvoiceAction):

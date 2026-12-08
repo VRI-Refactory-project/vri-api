@@ -12,15 +12,23 @@ class PlanSerializer(serializers.ModelSerializer):
             "description",
             "minutes_per_month",
             "monthly_price",
-            "annual_price",
+            "rate_per_minute",
+            "features",
+            "is_default",
             "is_active",
             "sort_order",
         )
+        read_only_fields = ("is_default",)
+
+    def validate_features(self, value):
+        if not isinstance(value, list) or not all(isinstance(line, str) for line in value):
+            raise serializers.ValidationError("Give a list of short lines.")
+        return [line.strip()[:80] for line in value if line.strip()][:6]
 
     def validate(self, data):
-        minutes = data.get("minutes_per_month", getattr(self.instance, "minutes_per_month", None))
-        if minutes is not None and minutes < 1:
-            raise serializers.ValidationError({"minutes_per_month": "Give at least 1 minute."})
+        rate = data.get("rate_per_minute", getattr(self.instance, "rate_per_minute", None))
+        if not rate or rate < 1:
+            raise serializers.ValidationError({"rate_per_minute": "Give a price per minute."})
         return data
 
 
@@ -39,6 +47,7 @@ class SubscriptionSerializer(serializers.ModelSerializer):
             "status_label",
             "minutes_per_month",
             "price",
+            "rate_per_minute",
             "trial_ends_at",
             "current_period_start",
             "current_period_end",
@@ -72,6 +81,11 @@ class InvoiceSerializer(serializers.ModelSerializer):
     status_label = serializers.CharField(source="get_status_display", read_only=True)
     institution = serializers.CharField(source="institution.organisation_name", read_only=True)
     kind_label = serializers.CharField(source="get_kind_display", read_only=True)
+    wht_certificate_due = serializers.SerializerMethodField()
+
+    def get_wht_certificate_due(self, obj) -> bool:
+        """Paid with withholding tax, but the certificate has not been recorded yet."""
+        return obj.status == Invoice.Status.PAID and obj.wht_amount > 0 and not obj.wht_certificate
 
     class Meta:
         model = Invoice
@@ -94,6 +108,10 @@ class InvoiceSerializer(serializers.ModelSerializer):
             "bill_to_name",
             "paid_at",
             "paid_reference",
+            "amount_received",
+            "wht_amount",
+            "wht_certificate",
+            "wht_certificate_due",
             "efris_fdn",
             "cancel_reason",
             "lines",
@@ -102,7 +120,18 @@ class InvoiceSerializer(serializers.ModelSerializer):
 
 
 class ReferenceSerializer(serializers.Serializer):
+    """Mark paid: the bank reference, and how much came by bank and as withholding tax (optional: by
+    default the whole total by bank). The WHT certificate number can be given now or later."""
+
     reference = serializers.CharField(max_length=100)
+    amount_received = serializers.IntegerField(min_value=0, required=False)
+    wht_amount = serializers.IntegerField(min_value=0, required=False, default=0)
+    wht_certificate = serializers.CharField(max_length=60, required=False, allow_blank=True, default="")
+    paid_on = serializers.DateField(required=False)
+
+
+class WhtCertificateSerializer(serializers.Serializer):
+    certificate = serializers.CharField(max_length=60)
 
 
 class FdnSerializer(serializers.Serializer):
@@ -126,7 +155,17 @@ class UsageSessionSerializer(serializers.Serializer):
     ended_at = serializers.DateTimeField()
     staff = serializers.CharField()
     minutes = serializers.IntegerField()
+    counted = serializers.IntegerField()
     emergency = serializers.BooleanField()
+    long_call = serializers.BooleanField()
+    trial = serializers.BooleanField()
+
+
+class UsageTrialSerializer(serializers.Serializer):
+    calls_total = serializers.IntegerField()
+    calls_used = serializers.IntegerField()
+    calls_left = serializers.IntegerField()
+    minutes_per_call = serializers.IntegerField()
 
 
 class UsageLimitSerializer(serializers.Serializer):
@@ -135,47 +174,24 @@ class UsageLimitSerializer(serializers.Serializer):
 
 
 class UsageSerializer(serializers.Serializer):
-    """This month's minutes against the allowance (the trial's during the trial)."""
+    """This month's minutes counted against the plan, what is left or charged extra, and the trial calls."""
 
-    trial = serializers.BooleanField()
+    plan = serializers.CharField()
+    fee = serializers.IntegerField()
+    rate = serializers.IntegerField()
     window_start = serializers.DateTimeField()
     window_end = serializers.DateTimeField()
     days_left = serializers.IntegerField()
-    allowance = serializers.IntegerField()
-    plan_minutes = serializers.IntegerField()
-    topup_minutes = serializers.IntegerField()
+    included = serializers.IntegerField()
     used = serializers.IntegerField()
-    limited = UsageLimitSerializer(allow_null=True)
     remaining = serializers.IntegerField()
     percent = serializers.IntegerField()
-    over = serializers.IntegerField()
+    extra = serializers.IntegerField()
+    extra_charge = serializers.IntegerField()
+    low = serializers.BooleanField()
+    long_calls = serializers.IntegerField()
+    trial = UsageTrialSerializer()
+    limited = UsageLimitSerializer(allow_null=True)
+    emergency_calls_left = serializers.IntegerField(allow_null=True)
     by_staff = UsageStaffSerializer(many=True)
     sessions = UsageSessionSerializer(many=True)
-
-
-class TopUpPackSerializer(serializers.Serializer):
-    minutes = serializers.IntegerField()
-    price = serializers.IntegerField()
-
-
-class TopUpSerializer(serializers.Serializer):
-    id = serializers.IntegerField()
-    minutes = serializers.IntegerField()
-    price = serializers.IntegerField()
-    valid_until = serializers.DateTimeField()
-    created_at = serializers.DateTimeField()
-    invoice = serializers.CharField(source="invoice.number")
-
-
-class TopUpsSerializer(serializers.Serializer):
-    """The packs on offer, whether they can be bought now, and this period's purchases."""
-
-    packs = TopUpPackSerializer(many=True)
-    available = serializers.BooleanField()
-    reason = serializers.CharField(allow_blank=True)
-    vat_percent = serializers.IntegerField()
-    bought = TopUpSerializer(many=True)
-
-
-class BuyTopUpSerializer(serializers.Serializer):
-    minutes = serializers.IntegerField(min_value=1)

@@ -11,7 +11,6 @@ urlpatterns = [
     path("subscription/resume/", views.ResumeSubscriptionView.as_view(), name="billing-subscription-resume"),
     path("details/", views.BillingDetailsView.as_view(), name="billing-details"),
     path("usage/", views.UsageView.as_view(), name="billing-usage"),
-    path("topups/", views.TopUpsView.as_view(), name="billing-topups"),
     path("invoices/", views.InvoiceListView.as_view(), name="billing-invoices"),
     path("invoices/<int:pk>/pdf/", views.InvoicePdfView.as_view(), name="billing-invoice-pdf"),
     path("proforma/", views.ProformaPdfView.as_view(), name="billing-proforma"),
@@ -22,5 +21,10 @@ urlpatterns = [
     path("admin/invoices/<int:pk>/mark-paid/", views.AdminMarkPaidView.as_view(), name="billing-admin-mark-paid"),
     path("admin/invoices/<int:pk>/fdn/", views.AdminRecordFdnView.as_view(), name="billing-admin-fdn"),
     path("admin/invoices/<int:pk>/cancel/", views.AdminCancelInvoiceView.as_view(), name="billing-admin-cancel"),
+    path(
+        "admin/invoices/<int:pk>/wht-certificate/",
+        views.AdminWhtCertificateView.as_view(),
+        name="billing-admin-wht-certificate",
+    ),
     path("admin/company/", views.AdminCompanyDetailsView.as_view(), name="billing-admin-company"),
 ]

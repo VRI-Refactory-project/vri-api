@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import admin_messages, views
 from .views import (
     ApproveInstitutionView,
     DeleteInstitutionView,
@@ -29,6 +29,13 @@ urlpatterns = [
 
     # Institution Administrator routes (Self-service)
     path("me/", views.MyInstitutionView.as_view(), name="institution-me"),
+    # Staff reach their administrators ("Message your administrator").
+    path(
+        "me/administrators/",
+        admin_messages.InstitutionAdministratorsView.as_view(),
+        name="institution-administrators",
+    ),
+    path("me/admin-messages/", admin_messages.AdminMessageView.as_view(), name="institution-admin-messages"),
     path(
         "me/notices/",
         views.InstitutionNoticeListCreateView.as_view(),
