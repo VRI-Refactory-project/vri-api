@@ -24,6 +24,23 @@ def session(user, minutes, description="", ended=None, category="GENERAL"):
     )
 
 
+def billed(user, request, amount, status_="paid", network="MTN"):
+    """The billing charge for a Deaf user's own session (apps/billing/charging.py)."""
+    from apps.billing.models import SessionCharge
+
+    return SessionCharge.objects.create(
+        service_request=request,
+        payer=SessionCharge.Payer.DEAF_USER,
+        deaf_user=user,
+        ended_at=request.ended_at,
+        minutes=10,
+        amount_due=amount,
+        payment_status=status_,
+        payment_network=network,
+        interpreter_rate=300,
+    )
+
+
 def charge(user, request, amount, status_=WalletEntry.Status.COMPLETED, network="MTN"):
     return WalletEntry.objects.create(
         user=user,
@@ -171,8 +188,8 @@ class PaymentHistoryTests(WalletBase):
             },
         )
 
-    def test_a_short_session_with_no_charge_is_free(self):
-        session(self.irene, 4, "University Lecture Relay")
+    def test_a_free_trial_call_shows_as_free(self):
+        billed(self.irene, session(self.irene, 4, "University Lecture Relay"), 0, "not_required", network="")
         row = self.only_row()
         self.assertEqual(
             (row["status"], row["amount"], row["duration_minutes"], row["provider"]),
@@ -180,16 +197,24 @@ class PaymentHistoryTests(WalletBase):
         )
         self.assertEqual(row["description"], "University Lecture Relay")
 
-    def test_five_minutes_is_still_free_and_six_is_not_free(self):
-        session(self.irene, 5)
-        session(self.irene, 6, ended=timezone.now() - timedelta(hours=1))
-        statuses = {r["duration_minutes"]: r["status"] for r in self.get()["history"]}
-        self.assertEqual(statuses, {5: "free", 6: "unbilled"})
-
-    def test_a_long_session_nobody_charged_yet_is_unbilled_not_free(self):
-        session(self.irene, 25)
+    def test_a_short_session_with_no_charge_is_unbilled_not_free(self):
+        session(self.irene, 4)
         row = self.only_row()
         self.assertEqual((row["status"], row["amount"]), ("unbilled", None))
+
+    def test_a_paid_billing_charge_is_successful_and_counted(self):
+        billed(self.irene, session(self.irene, 30), 12000, network="AIRTEL")
+        data = self.get()
+        row = data["history"][0]
+        self.assertEqual((row["status"], row["amount"], row["provider"]), ("successful", 12000, "AIRTEL"))
+        self.assertEqual(data["summary"]["total_spent"], 12000)
+
+    def test_billing_charges_waiting_or_declined_show_so(self):
+        billed(self.irene, session(self.irene, 30), 12000, "pending")
+        billed(self.irene, session(self.irene, 20, ended=timezone.now() - timedelta(hours=1)), 8000, "failed")
+        statuses = {r["duration_minutes"]: (r["status"], r["amount"]) for r in self.get()["history"]}
+        self.assertEqual(statuses, {30: ("pending", 12000), 20: ("failed", 8000)})
+        self.assertEqual(self.get()["summary"]["total_spent"], 0)
 
     def test_a_paid_charge_shows_as_successful_with_its_network(self):
         charge(self.irene, session(self.irene, 25, "Medical Consultation"), 25000)
@@ -270,7 +295,7 @@ class PaymentHistoryTests(WalletBase):
             session(self.irene, 18, ended=now - timedelta(hours=3), category="LEGAL"),
             30000,
         )
-        # Not this month, not paid, and free: none of these belong in the split.
+        # Not this month, not paid, and unbilled: none of these belong in the split.
         old = now - timedelta(days=70)
         charge(self.irene, session(self.irene, 30, ended=old, category="OTHER"), 9000)
         charge(
