@@ -193,6 +193,7 @@ def collect(charge, *, now=None):
         charge.save(update_fields=["payment_status", "payment_message"])
         return charge
     charge.payment_reference = charge.payment_reference or f"session-{charge.service_request_id}"
+    charge.payment_network = method.network
     result = provider.charge(
         phone=method.phone_number,
         network=method.network,
@@ -202,7 +203,7 @@ def collect(charge, *, now=None):
     if not result.ok:
         charge.payment_status = Status.FAILED
         charge.payment_message = result.message[:200]
-        charge.save(update_fields=["payment_status", "payment_message", "payment_reference"])
+        charge.save(update_fields=["payment_status", "payment_message", "payment_reference", "payment_network"])
         return charge
     with transaction.atomic():
         charge.payment_status = Status.PAID

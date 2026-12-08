@@ -51,6 +51,7 @@ class DeafChargingTests(ChargingBase):
         self.assertEqual((charge.interpreter_earning, charge.platform_fee), (9000, 3000))
         self.assertEqual(self.earned().get(service_request_id=request.pk).amount, 9000)
         self.assertIsNotNone(charge.paid_at)
+        self.assertEqual(charge.payment_network, "MTN")
 
     def test_a_30_minute_trial_call_is_billed_for_20_minutes(self):
         request, _ = self.session(self.irene, minutes=30)

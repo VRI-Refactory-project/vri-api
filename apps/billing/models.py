@@ -289,6 +289,7 @@ class SessionCharge(models.Model):
     )
     payment_reference = models.CharField(max_length=64, blank=True)
     payment_provider_ref = models.CharField(max_length=64, blank=True)
+    payment_network = models.CharField(max_length=12, blank=True)  # the mobile money network last tried
     payment_message = models.CharField(max_length=200, blank=True)
     paid_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
