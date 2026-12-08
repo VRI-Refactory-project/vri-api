@@ -2,6 +2,12 @@ from django.urls import path
 
 from apps.institutions.views import ApproveInstitutionView, RejectInstitutionView
 
+from apps.wallet.admin_views import (
+    AdminPayoutCompleteView,
+    AdminPayoutListView,
+    AdminPayoutRejectView,
+)
+
 from .user_list import (
     AdminUserActivateView,
     AdminUserApproveView,
@@ -29,6 +35,9 @@ urlpatterns = [
         AdminChangePasswordView.as_view(),
         name="admin-change-password",
     ),
+    path("payouts/", AdminPayoutListView.as_view(), name="admin-payouts"),
+    path("payouts/<int:pk>/complete/", AdminPayoutCompleteView.as_view(), name="admin-payout-complete"),
+    path("payouts/<int:pk>/reject/", AdminPayoutRejectView.as_view(), name="admin-payout-reject"),
     path("users/", AdminUserListView.as_view(), name="admin-users"),
     path("users/<int:pk>/approve/", AdminUserApproveView.as_view(), name="admin-user-approve"),
     path("users/<int:pk>/activate/", AdminUserActivateView.as_view(), name="admin-user-activate"),

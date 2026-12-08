@@ -53,6 +53,8 @@ class AuditLog(models.Model):
         INVOICE_FDN_RECORDED = "invoice_fdn_recorded", "Administrator recorded an invoice's EFRIS number"
         TOPUP_BOUGHT = "topup_bought", "Institution bought extra minutes"
         INVOICE_WHT_CERTIFICATE = "invoice_wht_certificate", "Administrator recorded a WHT certificate"
+        PAYOUT_SENT = "payout_sent", "Administrator marked an interpreter payout as sent"
+        PAYOUT_REJECTED = "payout_rejected", "Administrator rejected an interpreter payout"
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
