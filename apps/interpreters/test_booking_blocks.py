@@ -237,3 +237,10 @@ class DailyLimitTests(SchedulingBase):
     def test_under_the_limit_is_fine(self):
         with override_settings(INTERPRETER_MAX_MINUTES_PER_DAY=600):
             self.assertIn(self.interpreter, scheduling.candidates_for(self.extra))
+
+    def test_accepting_past_the_limit_is_refused(self):
+        ScheduledSessionOffer.objects.create(
+            session=self.extra, interpreter=self.interpreter, offered_at=self.extra.created_at
+        )
+        with self.assertRaisesMessage(scheduling.BookingNotAvailable, "at most 8 hours"):
+            scheduling.accept_offer(self.extra.pk, self.interpreter)

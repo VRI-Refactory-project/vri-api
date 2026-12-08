@@ -349,6 +349,8 @@ def accept_offer(session_id, profile, *, now=None):
             overlaps(session, other) for other in _confirmed_around(session, profile)
         ):
             raise BookingNotAvailable("You already have a session at that time.")
+        if over_daily_limit(profile, session):
+            raise BookingNotAvailable(f"You can take {_daily_limit_text()}, and this would go over it.")
         offer.outcome = Outcome.ACCEPTED
         offer.responded_at = now
         offer.save(update_fields=["outcome", "responded_at"])
