@@ -10,7 +10,7 @@ here: someone who is offline this minute can still take a booking for next week.
 """
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django.conf import settings
 from django.db import transaction
@@ -142,6 +142,24 @@ def overlaps(session, other):
     return session.starts_at < other.ends_at and other.starts_at < session.ends_at
 
 
+def split_into_blocks(day, at, duration):
+    """Cut one long booking into blocks: [(date, time, minutes), ...], each at most BOOKING_BLOCK_MINUTES.
+
+    A 4 hour booking from 10:00 is 10:00-12:00 and 12:00-14:00; a 5 hour one adds a last block of 1 hour.
+    A booking that fits in one block comes back as a single entry, unchanged.
+    """
+    size = settings.BOOKING_BLOCK_MINUTES
+    start = timezone.make_aware(datetime.combine(day, at))
+    blocks = []
+    done = 0
+    while done < duration:
+        minutes = min(size, duration - done)
+        begins = timezone.localtime(start + timedelta(minutes=done))
+        blocks.append((begins.date(), begins.time().replace(second=0, microsecond=0), minutes))
+        done += minutes
+    return blocks
+
+
 def ensure_no_clash(user, day, at, duration, *, exclude=None):
     """A person cannot book two sessions that overlap: pressing Save twice makes one booking.
 
@@ -169,13 +187,15 @@ def _confirmed_around(session, profile):
 
 
 def is_free_for(profile, session):
-    """True when the interpreter works through the whole slot and has no other confirmed booking in it."""
+    """True when the interpreter works through the whole slot and has no other confirmed booking in it.
+
+    A saved availability period covering the slot is enough, and so are their weekly hours (or the
+    default week) and date exceptions: saving one period must not hide every later booking."""
     start, end = session.starts_at, session.ends_at
-    saved = InterpreterAvailability.objects.filter(interpreter=profile)
-    if saved.exists():
-        # Saved availability periods decide, as they do for live requests.
-        covered = saved.filter(start_at__lte=start, end_at__gte=end).exists()
-    else:
+    covered = InterpreterAvailability.objects.filter(
+        interpreter=profile, start_at__lte=start, end_at__gte=end
+    ).exists()
+    if not covered:
         works, opens, closes = hours_for(profile, start.date())
         covered = bool(
             works
@@ -490,6 +510,31 @@ def cancel_session(session_id, user, *, now=None):
     return session
 
 
+def cancel_booking(session_id, user, *, now=None):
+    """Cancel a whole long booking: every block that is still open, in one go.
+
+    All or nothing: if any block can no longer be cancelled (inside the notice rule, or already started)
+    nothing is cancelled and the reason is raised. A booking with one block is the same as cancel_session.
+    Returns the cancelled blocks, earliest first.
+    """
+    now = now or timezone.now()
+    with transaction.atomic():
+        session = ScheduledSession.objects.select_for_update(of=("self",)).get(pk=session_id)
+        if session.deaf_user_id != user.pk:
+            raise BookingNotAvailable("This is not your booking.")
+        if session.booking_group is None:
+            return [cancel_session(session_id, user, now=now)]
+        blocks = list(
+            ScheduledSession.objects.select_for_update(of=("self",))
+            .filter(booking_group=session.booking_group, deaf_user=user)
+            .exclude(status=Status.CANCELLED)
+            .order_by("date", "time")
+        )
+        for block in blocks:
+            _check_can_change(block, now, "cancelled")
+        return [cancel_session(block.pk, user, now=now) for block in blocks]
+
+
 def reschedule_session(session_id, user, *, day, at, duration, now=None):
     """The person who booked moves the booking to another time (V2-051).
 
@@ -510,6 +555,11 @@ def reschedule_session(session_id, user, *, day, at, duration, now=None):
             raise BookingNotAvailable("This booking was cancelled.")
         _check_can_change(session, now, "changed")
 
+        if duration > max(settings.BOOKING_BLOCK_MINUTES, session.duration):
+            raise BookingNotAvailable(
+                f"One session can be at most {settings.BOOKING_BLOCK_MINUTES // 60} hours. "
+                "Book the extra time as a new booking."
+            )
         moved = ScheduledSession(date=day, time=at, duration=duration)
         if moved.starts_at <= now:
             raise BookingNotAvailable("That time has already passed.")

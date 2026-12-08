@@ -1,6 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from .feedback import InterpreterFeedbackListView
 from .views import (
     AvailabilityPeriodViewSet,
     AvailabilityStatusView,
@@ -46,6 +47,11 @@ urlpatterns = [
         "me/profile/",
         InterpreterProfileMetricsView.as_view(),
         name="interpreter-profile-metrics",
+    ),
+    path(
+        "me/feedback/",
+        InterpreterFeedbackListView.as_view(),
+        name="interpreter-feedback",
     ),
     path(
         "sessions/history/",

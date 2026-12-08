@@ -1,6 +1,7 @@
 import os
 from datetime import date, datetime
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.urls import reverse
@@ -612,6 +613,9 @@ class ScheduledSessionSerializer(serializers.ModelSerializer):
             "can_change",
             "change_deadline",
             "change_notice_hours",
+            "booking_group",
+            "block_number",
+            "block_count",
             "created_at",
         ]
         read_only_fields = [
@@ -624,6 +628,9 @@ class ScheduledSessionSerializer(serializers.ModelSerializer):
             "can_change",
             "change_deadline",
             "change_notice_hours",
+            "booking_group",
+            "block_number",
+            "block_count",
             "created_at",
         ]
 
@@ -667,6 +674,13 @@ class ScheduledSessionSerializer(serializers.ModelSerializer):
         if data.get("session_type") == "other" and not data.get("custom_session_type"):
             raise serializers.ValidationError(
                 {"custom_session_type": "Please specify your session type."}
+            )
+
+        # A booking can be several blocks long, but not without limit.
+        longest = settings.BOOKING_MAX_MINUTES
+        if data.get("duration") and data["duration"] > longest:
+            raise serializers.ValidationError(
+                {"duration": f"A booking can be at most {longest // 60} hours long."}
             )
 
         # 2. Ensure the date is in the future

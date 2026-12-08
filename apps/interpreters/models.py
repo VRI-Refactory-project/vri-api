@@ -370,6 +370,11 @@ class ScheduledSession(models.Model):
         blank=True,
         help_text="When the booking was first offered to interpreters.",
     )
+    # A long booking is split into blocks of at most BOOKING_BLOCK_MINUTES, one interpreter each. The
+    # blocks share booking_group; a normal booking is block 1 of 1 with no group.
+    booking_group = models.UUIDField(null=True, blank=True, db_index=True)
+    block_number = models.PositiveSmallIntegerField(default=1)
+    block_count = models.PositiveSmallIntegerField(default=1)
     # The live call opened for this booking, once someone starts it. Same call machinery as an
     # on-demand request, so the video room, chat and end-of-call all work unchanged.
     service_request = models.OneToOneField(

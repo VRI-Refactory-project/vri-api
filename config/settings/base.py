@@ -227,6 +227,10 @@ UNUSUAL_DURATION_THRESHOLD_MINUTES = env.int(
 # than this many hours from now (V2-051). 24 is a placeholder until Clarification C-04 is decided;
 # 0 means changes are allowed right up to the start.
 BOOKING_CHANGE_NOTICE_HOURS = env.int("BOOKING_CHANGE_NOTICE_HOURS", default=24)
+# A booking longer than one block is split into blocks, each with its own interpreter (a 4 hour event is
+# 2 blocks of 2 hours, a 6 hour event is 3). The longest booking is BOOKING_MAX_MINUTES in total.
+BOOKING_BLOCK_MINUTES = env.int("BOOKING_BLOCK_MINUTES", default=120)
+BOOKING_MAX_MINUTES = env.int("BOOKING_MAX_MINUTES", default=720)
 # After someone leaves a call, they have this long to come back before the session is settled (V2-033).
 SESSION_RECONNECT_GRACE_WINDOW_SECONDS = env.int(
     "SESSION_RECONNECT_GRACE_WINDOW_SECONDS", default=300

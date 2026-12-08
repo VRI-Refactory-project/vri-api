@@ -138,14 +138,39 @@ class OfferingTests(SchedulingBase):
 
     def test_only_people_who_work_the_whole_slot_are_offered_it(self):
         works = free_interpreter(self.day)
-        free_interpreter(self.day, opens=time(11, 0))  # starts after the booking does
-        free_interpreter(self.day, closes=time(10, 30))  # leaves before it ends
+        late = free_interpreter(self.day, opens=time(11, 0))  # starts after it does
+        early = free_interpreter(self.day, closes=time(10, 30))  # leaves before it ends
+        for profile in (late, early):
+            # No weekly hours that day either, so only the saved period counts.
+            DateException.objects.create(
+                interpreter=profile, date=self.day, is_available=False
+            )
 
         booking = self.book(session_type="other", at=time(10, 0), duration=45)
 
         self.assertEqual(
             list(booking.offers.values_list("interpreter_id", flat=True)), [works.pk]
         )
+
+    def test_an_old_saved_period_does_not_hide_later_bookings(self):
+        profile = free_interpreter(timezone.localdate() - timedelta(days=5))
+        day = self.day
+        while day.weekday() > 4:  # the default week works Monday to Friday
+            day += timedelta(days=1)
+
+        booking = self.book(session_type="other", day=day, at=time(10, 0))
+
+        self.assertTrue(booking.offers.filter(interpreter=profile).exists())
+
+    def test_an_evening_booking_is_not_offered_on_the_default_week(self):
+        free_interpreter(timezone.localdate() - timedelta(days=5))
+        day = self.day
+        while day.weekday() > 4:
+            day += timedelta(days=1)
+
+        booking = self.book(session_type="other", day=day, at=time(18, 0))
+
+        self.assertFalse(booking.offers.exists())
 
     def test_the_weekly_schedule_is_used_when_no_periods_are_saved(self):
         profile = InterpreterProfile.objects.create(

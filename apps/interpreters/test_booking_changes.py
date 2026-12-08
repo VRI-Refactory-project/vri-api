@@ -9,7 +9,7 @@ from django.utils import timezone
 from rest_framework import status
 
 from apps.interpreters import scheduling
-from apps.interpreters.models import InterpreterAvailability
+from apps.interpreters.models import DateException, InterpreterAvailability
 from apps.interpreters.test_scheduling import Booking, Outcome, SchedulingBase, free_interpreter, local
 from apps.service_requests.test_offers import make_user
 
@@ -21,6 +21,11 @@ def also_free_on(profile, day):
     InterpreterAvailability.objects.create(
         interpreter=profile, start_at=local(day, time(8, 0)), end_at=local(day, time(17, 0))
     )
+
+
+def day_off_on(profile, day):
+    """Mark another day as a day off (without this, the default Mon-Fri week counts as free)."""
+    DateException.objects.create(interpreter=profile, date=day, is_available=False)
 
 
 @override_settings(BOOKING_CHANGE_NOTICE_HOURS=24)
@@ -105,6 +110,7 @@ class RescheduleTests(ChangeBase):
         old_only = free_interpreter(self.day)
         booking = self.book(session_type="other")
         new_only = free_interpreter(self.new_day)
+        day_off_on(old_only, self.new_day)
 
         response = self.reschedule(booking, self.new_day, time(11, 0))
 
@@ -149,6 +155,7 @@ class RescheduleTests(ChangeBase):
         booking = self.book(session_type="other")
         scheduling.accept_offer(booking.pk, profile)
         other = free_interpreter(self.new_day)
+        day_off_on(profile, self.new_day)
 
         self.reschedule(booking, self.new_day, time(11, 0))
 
