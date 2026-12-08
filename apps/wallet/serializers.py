@@ -170,6 +170,8 @@ class PaymentSummarySerializer(serializers.Serializer):
 
 class PaymentsSerializer(serializers.Serializer):
     currency = serializers.CharField()
-    free_minutes = serializers.IntegerField()
+    free_minutes = serializers.IntegerField(help_text="How many minutes of each free trial call are free.")
+    trial_calls_left = serializers.IntegerField()
+    rate_per_minute = serializers.IntegerField(help_text="What each paid minute costs (the Starter price).")
     summary = PaymentSummarySerializer()
     history = PaymentRowSerializer(many=True)

@@ -177,7 +177,7 @@ class PaymentHistoryTests(WalletBase):
     def test_with_no_sessions_everything_is_zero(self):
         data = self.get()
         self.assertEqual(data["history"], [])
-        self.assertEqual(data["free_minutes"], 5)
+        self.assertEqual((data["free_minutes"], data["trial_calls_left"], data["rate_per_minute"]), (10, 5, 400))
         self.assertEqual(
             data["summary"],
             {

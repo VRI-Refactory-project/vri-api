@@ -7,6 +7,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.billing import deaf_pricing
 from apps.core.permissions import IsDeafUser, IsInterpreter
 
 from django.conf import settings
@@ -75,7 +76,9 @@ class PaymentsView(APIView):
         return Response(
             {
                 "currency": "UGX",
-                "free_minutes": settings.SESSION_FREE_MINUTES,
+                "free_minutes": settings.BILLING_TRIAL_CALL_MINUTES,
+                "trial_calls_left": deaf_pricing.trial_calls_left(request.user),
+                "rate_per_minute": deaf_pricing.rate_per_minute(),
                 "summary": payments.summary(rows),
                 "history": rows,
             }

@@ -341,8 +341,6 @@ FLUTTERWAVE_WEBHOOK_HASH = env("FLUTTERWAVE_WEBHOOK_HASH", default="")
 # Whole UGX.
 WALLET_MIN_AMOUNT = env.int("WALLET_MIN_AMOUNT", default=1000)
 WALLET_MAX_TOPUP = env.int("WALLET_MAX_TOPUP", default=2000000)
-# The first minutes of every session a Deaf user has are free (shown on the My Payments page).
-SESSION_FREE_MINUTES = env.int("SESSION_FREE_MINUTES", default=5)
 
 # --- Billing: institution subscriptions and invoices (apps/billing) ---
 # SignConnect's own details, printed on every invoice. They are PLACEHOLDERS until the real ones are
