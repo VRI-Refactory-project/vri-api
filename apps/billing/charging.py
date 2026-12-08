@@ -3,8 +3,9 @@
 Whoever started the call pays:
 - staff or an administrator of an institution (the request carries the institution, including sessions
   they booked): the session counts against the institution's plan. The Deaf client with them never pays.
-- a Deaf user, for themselves from their own dashboard: not charged here (their pay-as-you-go pricing is
-  apps/billing/pricing.py).
+- a Deaf user, for themselves from their own dashboard: priced by pricing.quote and collected from their
+  mobile money number (collection.py). The interpreter is credited once the money is collected, or at once
+  when there is nothing to collect (a free first session).
 
 For an institution session:
 - minutes: the duration the Sessions pages show (interpreter accepted -> call ended, nearest minute,
@@ -29,6 +30,7 @@ from django.utils import timezone
 from apps.service_requests.models import ServiceRequest
 from apps.service_requests.serializers import session_duration_minutes
 
+from . import collection, pricing
 from .models import SessionCharge, Subscription
 from .services import current_subscription, default_plan, trial_calls_used
 
@@ -71,6 +73,8 @@ def interpreter_earning(minutes, multiplier, rate):
 def _pay_interpreter(charge, now):
     from apps.wallet.models import WalletEntry
 
+    if charge.earning_entry_id:
+        return
     entry = WalletEntry.objects.create(
         user=charge.interpreter,
         kind=WalletEntry.Kind.SESSION_EARNING,
@@ -88,18 +92,17 @@ def _pay_interpreter(charge, now):
 
 def charge_session(service_request, *, pay_interpreter=True, now=None):
     """Record what a finished session counted for, once. Returns the SessionCharge, or None if the session
-    is not one this rule covers (not completed, never started, or a Deaf user's own session)."""
+    is not one this rule covers (not completed, or never started)."""
     from apps.institutions.models import InstitutionProfile
 
     now = now or timezone.now()
     if service_request.status != ServiceRequest.Status.COMPLETED or service_request.assigned_at is None:
         return None
-    if not service_request.institution_id:
-        return None  # a Deaf user's own session: their own pricing, not the institution's
-
     existing = SessionCharge.objects.filter(service_request=service_request).first()
     if existing:
         return existing
+    if not service_request.institution_id:
+        return _charge_deaf_user(service_request, now)  # a Deaf user's own session: they pay
 
     minutes = session_minutes(service_request)
     multiplier = multiplier_for(minutes)
@@ -133,6 +136,108 @@ def charge_session(service_request, *, pay_interpreter=True, now=None):
     except IntegrityError:
         # Recorded at the same moment by another process (a session ended twice): use that one.
         return SessionCharge.objects.filter(service_request=service_request).first()
+    return charge
+
+
+def subsidy_minutes_left(user, now):
+    """What is left of the person's free subsidy minutes this calendar month."""
+    month_start = timezone.localtime(now).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    used = (
+        SessionCharge.objects.filter(deaf_user=user, ended_at__gte=month_start).aggregate(
+            total=Sum("subsidised_minutes")
+        )["total"]
+        or 0
+    )
+    return max(0, settings.SUBSIDY_FREE_MINUTES_PER_MONTH - used)
+
+
+def _charge_deaf_user(service_request, now):
+    """Price a Deaf user's own session, record it once, then try to collect it."""
+    user = service_request.requester
+    interpreter = service_request.interpreter.user if service_request.interpreter_id else None
+    minutes = session_minutes(service_request)
+    eligible = pricing.is_eligible(user)
+    first = pricing.is_first_session(user, service_request)
+    q = pricing.quote(
+        minutes,
+        first_session=first,
+        emergency=service_request.priority == ServiceRequest.Priority.EMERGENCY,
+        specialised=pricing.is_specialised(service_request.specialisation_required),
+        eligible=eligible,
+        subsidy_minutes_left=subsidy_minutes_left(user, now) if eligible else 0,
+    )
+    Status = SessionCharge.PaymentStatus
+    try:
+        with transaction.atomic():
+            charge = SessionCharge.objects.create(
+                service_request=service_request,
+                payer=SessionCharge.Payer.DEAF_USER,
+                deaf_user=user,
+                ended_at=service_request.ended_at or now,
+                minutes=minutes,
+                emergency=service_request.priority == ServiceRequest.Priority.EMERGENCY,
+                participants=_participants(service_request),
+                interpreter=interpreter,
+                interpreter_rate=0,  # priced from the price list, not per minute
+                interpreter_earning=q.interpreter_earning if interpreter else 0,
+                first_session=first,
+                eligible_for_subsidy=eligible,
+                free_minutes=q.free_minutes,
+                subsidised_minutes=q.subsidised_minutes,
+                paid_minutes=q.paid_minutes,
+                session_value=q.session_value,
+                subsidy_cost=q.subsidy_cost,
+                platform_fee=q.platform_fee,
+                free_cost=q.free_cost,
+                amount_due=q.amount_due,
+                payment_status=Status.PENDING if q.amount_due else Status.NOT_REQUIRED,
+            )
+    except IntegrityError:
+        return SessionCharge.objects.filter(service_request=service_request).first()
+    if not q.amount_due:
+        if interpreter and charge.interpreter_earning:
+            _pay_interpreter(charge, now)
+        return charge
+    return collect(charge, now=now)
+
+
+def collect(charge, *, now=None):
+    """Try to take what a Deaf user owes. Safe to call again: a paid charge is left alone. On success the
+    interpreter is credited. With no provider, no accepted number or a decline, the charge stays open
+    (pending or failed) and can be tried again."""
+    now = now or timezone.now()
+    Status = SessionCharge.PaymentStatus
+    if charge.payment_status not in (Status.PENDING, Status.FAILED):
+        return charge
+    provider = collection.get_provider()
+    method = charge.deaf_user.payment_methods.filter(is_selected=True).first()
+    if provider is None:
+        return charge  # collecting is switched off: it simply waits
+    if method is None or method.auto_charge_accepted_at is None:
+        charge.payment_status = Status.FAILED
+        charge.payment_message = "No payment number with automatic payment accepted"
+        charge.save(update_fields=["payment_status", "payment_message"])
+        return charge
+    charge.payment_reference = charge.payment_reference or f"session-{charge.service_request_id}"
+    result = provider.charge(
+        phone=method.phone_number,
+        network=method.network,
+        amount=charge.amount_due,
+        reference=f"{charge.payment_reference}-{timezone.now():%H%M%S%f}",
+    )
+    if not result.ok:
+        charge.payment_status = Status.FAILED
+        charge.payment_message = result.message[:200]
+        charge.save(update_fields=["payment_status", "payment_message", "payment_reference"])
+        return charge
+    with transaction.atomic():
+        charge.payment_status = Status.PAID
+        charge.payment_provider_ref = result.provider_ref
+        charge.payment_message = ""
+        charge.paid_at = now
+        charge.save()
+        if charge.interpreter_id and charge.interpreter_earning:
+            _pay_interpreter(charge, now)
     return charge
 
 

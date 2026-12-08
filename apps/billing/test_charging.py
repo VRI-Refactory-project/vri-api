@@ -116,8 +116,10 @@ class WhoPaysTests(ChargingBase):
     def test_a_deaf_users_own_session_is_never_the_institutions(self):
         self.on_plan()
         request, interpreter = self.session(make_user(User.Role.DEAF_HOH), minutes=30)
-        self.assertFalse(SessionCharge.objects.filter(service_request=request).exists())
-        self.assertFalse(WalletEntry.objects.filter(service_request=request).exists())
+        # The Deaf user pays for it themselves (test_deaf_charging.py): it never counts for the institution.
+        charge = SessionCharge.objects.get(service_request=request)
+        self.assertEqual((charge.payer, charge.institution), (SessionCharge.Payer.DEAF_USER, None))
+        self.assertEqual(charging.usage(self.institution)["used"], 0)
 
     def test_a_session_the_staff_booked_is_the_institutions_not_the_deaf_clients(self):
         """A booked session carries the institution of the staff member who booked it."""

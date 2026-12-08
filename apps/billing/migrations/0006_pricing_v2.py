@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('billing', '0004_limits_topups_overage'),
+        ('billing', '0005_deaf_session_charges'),
     ]
 
     operations = [
@@ -24,11 +24,6 @@ class Migration(migrations.Migration):
             model_name='plan',
             name='rate_per_minute',
             field=models.PositiveIntegerField(default=0, help_text='Whole UGX per minute beyond the included minutes, VAT-exclusive.'),
-        ),
-        migrations.AddField(
-            model_name='sessioncharge',
-            name='free_minutes',
-            field=models.PositiveIntegerField(default=0),
         ),
         migrations.AddField(
             model_name='sessioncharge',

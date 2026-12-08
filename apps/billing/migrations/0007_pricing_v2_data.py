@@ -62,7 +62,7 @@ def forwards(apps, schema_editor):
     InstitutionProfile = apps.get_model("institutions", "InstitutionProfile")
     now = timezone.now()
 
-    SessionCharge.objects.filter(units=0).update(units=F("minutes"), plan_rate=F("interpreter_rate"))
+    SessionCharge.objects.filter(units=0, institution__isnull=False).update(units=F("minutes"), plan_rate=F("interpreter_rate"))
 
     Plan.objects.update(is_default=False)
     plans = {}
@@ -119,7 +119,7 @@ def forwards(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("billing", "0005_pricing_v2"),
+        ("billing", "0006_pricing_v2"),
         ("institutions", "0017_staff_messages"),
     ]
 

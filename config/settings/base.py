@@ -405,3 +405,6 @@ BILLING_START_DATE = env("BILLING_START_DATE", default="")
 SUBSIDY_OFFER_DAYS = env.int("SUBSIDY_OFFER_DAYS", default=15)
 SUBSIDY_DISCOUNT_PERCENT = env.int("SUBSIDY_DISCOUNT_PERCENT", default=50)
 SUBSIDY_FREE_MINUTES_PER_MONTH = env.int("SUBSIDY_FREE_MINUTES_PER_MONTH", default=60)
+# How a Deaf user's session is collected when it ends: "" (off, the charge waits), "fake" (testing only,
+# no money moves) or later "flutterwave". Interpreters are only credited once the money is collected.
+SESSION_PAYMENT_PROVIDER = env("SESSION_PAYMENT_PROVIDER", default="")

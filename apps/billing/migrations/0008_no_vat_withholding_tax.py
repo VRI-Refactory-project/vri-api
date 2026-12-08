@@ -13,7 +13,7 @@ def paid_in_full(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('billing', '0006_pricing_v2_data'),
+        ('billing', '0007_pricing_v2_data'),
     ]
 
     operations = [

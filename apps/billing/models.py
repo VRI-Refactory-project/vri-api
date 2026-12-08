@@ -218,7 +218,8 @@ class SessionCharge(models.Model):
 
     Written once when the session ends and never changed, so a later change of rates or plans does not
     alter past sessions. Whoever started the call pays: staff (or an administrator) of an institution
-    use the institution's plan minutes; a Deaf user's own sessions are not charged here yet.
+    use the institution's plan minutes; a Deaf user pays for their own sessions (pricing.quote, collected
+    from their mobile money number).
     """
 
     class Payer(models.TextChoices):
@@ -260,6 +261,34 @@ class SessionCharge(models.Model):
     earning_entry = models.OneToOneField(
         "wallet.WalletEntry", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
     )
+    # --- a Deaf user's own session (pricing.quote, written once with the session) ---
+    # free_minutes (above) is shared: an institution's free trial minutes, or a Deaf user's free minutes.
+    deaf_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    first_session = models.BooleanField(default=False)
+    eligible_for_subsidy = models.BooleanField(default=False)
+    subsidised_minutes = models.PositiveIntegerField(default=0)
+    paid_minutes = models.PositiveIntegerField(default=0)
+    session_value = models.PositiveBigIntegerField(default=0, help_text="Full price, whole UGX.")
+    subsidy_cost = models.PositiveBigIntegerField(default=0)
+    platform_fee = models.PositiveBigIntegerField(default=0)
+    free_cost = models.PositiveBigIntegerField(default=0, help_text="The platform's cost of the free minutes.")
+    amount_due = models.PositiveBigIntegerField(default=0, help_text="What the Deaf user pays, whole UGX.")
+
+    class PaymentStatus(models.TextChoices):
+        NOT_REQUIRED = "not_required", "Nothing to pay"
+        PENDING = "pending", "Waiting to be collected"
+        PAID = "paid", "Paid"
+        FAILED = "failed", "Payment failed"
+
+    payment_status = models.CharField(
+        max_length=12, choices=PaymentStatus.choices, default=PaymentStatus.NOT_REQUIRED, db_index=True
+    )
+    payment_reference = models.CharField(max_length=64, blank=True)
+    payment_provider_ref = models.CharField(max_length=64, blank=True)
+    payment_message = models.CharField(max_length=200, blank=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
