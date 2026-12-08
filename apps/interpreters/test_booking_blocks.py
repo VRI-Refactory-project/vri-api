@@ -244,3 +244,7 @@ class DailyLimitTests(SchedulingBase):
         )
         with self.assertRaisesMessage(scheduling.BookingNotAvailable, "at most 8 hours"):
             scheduling.accept_offer(self.extra.pk, self.interpreter)
+
+    def test_an_admin_cannot_assign_past_the_limit(self):
+        with self.assertRaisesMessage(scheduling.BookingNotAvailable, "at most 8 hours"):
+            scheduling.assign_session(self.extra.pk, self.interpreter)

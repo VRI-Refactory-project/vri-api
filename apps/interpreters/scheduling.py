@@ -687,6 +687,8 @@ def assign_session(session_id, profile, *, now=None):
             raise BookingNotAvailable(
                 "That interpreter already has a session at that time."
             )
+        if over_daily_limit(profile, session):
+            raise BookingNotAvailable(f"An interpreter can take {_daily_limit_text()}; this would go over it.")
         previous = session.interpreter
         offer, _ = ScheduledSessionOffer.objects.get_or_create(
             session=session, interpreter=profile, defaults={"offered_at": now}
