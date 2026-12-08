@@ -248,8 +248,7 @@ class ProformaPdfView(APIView):
         price = plan.monthly_price
         included = f"{plan.minutes_per_month:,} minutes included" if plan.minutes_per_month else "no minutes included"
         description = (
-            f"{plan.name} plan, one month: {included}, then UGX {plan.rate_per_minute:,} per minute "
-            f"(calls over {settings.BILLING_LONG_CALL_MINUTES // 60} hours count double: 2 interpreters)"
+            f"{plan.name} plan, one month: {included}, then UGX {plan.rate_per_minute:,} per minute"
         )
         content = pdf.proforma_pdf(
             institution,
