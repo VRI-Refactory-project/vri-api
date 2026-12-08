@@ -1,4 +1,5 @@
 import os
+import uuid
 from datetime import date, timedelta
 
 from django.contrib.auth import get_user_model
@@ -684,15 +685,41 @@ class CreateScheduledSessionView(generics.CreateAPIView):
                 ensure_may_start(user_institution(self.request.user), emergency=False)
             except BillingBlocked as blocked:
                 raise PermissionDenied({"detail": blocked.message, "code": blocked.code}) from None
-            session = serializer.save(
-                deaf_user=self.request.user,
-                institution=user_institution(self.request.user),
-            )
-        # Offer it to the interpreters who are free for that slot. Nobody being free yet is fine: it
+            # A long booking becomes blocks of at most 2 hours, each its own session with its own interpreter.
+            blocks = scheduling.split_into_blocks(data["date"], data["time"], data["duration"])
+            group = uuid.uuid4() if len(blocks) > 1 else None
+            institution = user_institution(self.request.user)
+            sessions = []
+            for number, (day, at, minutes) in enumerate(blocks, start=1):
+                extra = {"date": day, "time": at, "duration": minutes}
+                if group:
+                    extra.update(booking_group=group, block_number=number, block_count=len(blocks))
+                if number == 1:
+                    session = serializer.save(deaf_user=self.request.user, institution=institution, **extra)
+                else:
+                    session = ScheduledSession.objects.create(
+                        deaf_user=self.request.user,
+                        institution=institution,
+                        session_type=session.session_type,
+                        custom_session_type=session.custom_session_type,
+                        **extra,
+                    )
+                sessions.append(session)
+        self.blocks = sessions
+        # Offer each block to the interpreters who are free for it. Nobody being free yet is fine: it
         # stays pending and is offered again when someone is, or an admin assigns it.
-        scheduling.offer_session(session)
+        for block in sessions:
+            scheduling.offer_session(block)
         # Tell the booker until when they can cancel or change it (V2-051).
-        scheduling.tell_booker_how_to_change(session)
+        scheduling.tell_booker_how_to_change(sessions[0])
+
+    def create(self, request, *args, **kwargs):
+        response = super().create(request, *args, **kwargs)
+        # The first block's fields stay at the top (the app already reads them); every block is listed too.
+        response.data["blocks"] = ScheduledSessionSerializer(
+            self.blocks, many=True, context=self.get_serializer_context()
+        ).data
+        return response
 
 
 class ListMyScheduledSessionsView(generics.ListAPIView):
@@ -802,6 +829,14 @@ class BookedSessionReleaseView(APIView):
         return _answer(request, pk, scheduling.release_session)
 
 
+class CancelScheduledSessionSerializer(serializers.Serializer):
+    all_blocks = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="For a long booking made of several blocks: cancel every block, not just this one.",
+    )
+
+
 class CancelScheduledSessionView(APIView):
     """The person who booked takes the booking back."""
 
@@ -810,16 +845,26 @@ class CancelScheduledSessionView(APIView):
     @extend_schema(
         tags=["Interpreter"],
         summary="Cancel a session I booked",
-        request=None,
+        description="Send all_blocks=true to cancel every block of a long booking at once (all or nothing).",
+        request=CancelScheduledSessionSerializer,
         responses={200: ScheduledSessionSerializer},
     )
     def post(self, request, pk):
         get_object_or_404(ScheduledSession, pk=pk, deaf_user=request.user)
+        options = CancelScheduledSessionSerializer(data=request.data)
+        options.is_valid(raise_exception=True)
         try:
-            session = scheduling.cancel_session(pk, request.user)
+            if options.validated_data["all_blocks"]:
+                blocks = scheduling.cancel_booking(pk, request.user)
+                session = next((b for b in blocks if b.pk == pk), blocks[0])
+            else:
+                blocks = [scheduling.cancel_session(pk, request.user)]
+                session = blocks[0]
         except scheduling.BookingNotAvailable as error:
             raise ValidationError({"detail": str(error)}) from None
-        return Response(ScheduledSessionSerializer(session).data)
+        data = ScheduledSessionSerializer(session).data
+        data["cancelled_blocks"] = len(blocks)
+        return Response(data)
 
 
 class RescheduleSerializer(serializers.Serializer):
