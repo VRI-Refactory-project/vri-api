@@ -14,6 +14,8 @@ urlpatterns = [
     path("invoices/", views.InvoiceListView.as_view(), name="billing-invoices"),
     path("invoices/<int:pk>/pdf/", views.InvoicePdfView.as_view(), name="billing-invoice-pdf"),
     path("proforma/", views.ProformaPdfView.as_view(), name="billing-proforma"),
+    # Deaf users
+    path("my-rate/", views.DeafRateView.as_view(), name="billing-my-rate"),
     # SignConnect administrators
     path("admin/plans/", views.AdminPlanListView.as_view(), name="billing-admin-plans"),
     path("admin/plans/<int:pk>/", views.AdminPlanDetailView.as_view(), name="billing-admin-plan"),

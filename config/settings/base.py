@@ -371,9 +371,8 @@ BILLING_TRIAL_CALLS = env.int("BILLING_TRIAL_CALLS", default=5)
 BILLING_TRIAL_CALL_MINUTES = env.int("BILLING_TRIAL_CALL_MINUTES", default=10)
 # A call left running never counts for more than a full day.
 BILLING_MAX_SESSION_MINUTES = env.int("BILLING_MAX_SESSION_MINUTES", default=480)
-# What an interpreter earns per minute on institution sessions (the client's package pricing), whatever the
-# institution's package. Deaf users' own sessions still pay from the price list (pricing.py) until Deaf users
-# move to the packages too. Long bookings are split into BOOKING_BLOCK_MINUTES blocks with one interpreter
+# What an interpreter earns per minute, on institution sessions and Deaf users' own sessions alike, whatever
+# the package. Long bookings are split into BOOKING_BLOCK_MINUTES blocks with one interpreter
 # each, so no minute is ever paid or charged twice.
 INTERPRETER_RATE_PER_MINUTE = env.int("INTERPRETER_RATE_PER_MINUTE", default=300)
 # The most booked time one interpreter can be given on one day (8 hours).
@@ -388,9 +387,9 @@ BILLING_OVERDUE_GRACE_DAYS = env.int("BILLING_OVERDUE_GRACE_DAYS", default=14)
 BILLING_EMERGENCY_CALLS_WHILE_BLOCKED = env.int("BILLING_EMERGENCY_CALLS_WHILE_BLOCKED", default=2)
 # Institutions without a plan (every approved one is put on the default plan, so normally none).
 BILLING_REQUIRE_PLAN = env.bool("BILLING_REQUIRE_PLAN", default=False)
-# --- Deaf users' own sessions: the same packages as institutions (apps/billing/deaf_packages.py) ---
-# Starter by default; Standard and Premium have a monthly fee taken from their mobile money number. Every
-# Deaf user also gets BILLING_TRIAL_CALLS free trial calls of BILLING_TRIAL_CALL_MINUTES each.
+# --- Deaf users' own sessions (apps/billing/deaf_pricing.py) ---
+# Every paid minute at the Starter plan's price per minute; no monthly packages for Deaf users. Every Deaf
+# user first gets BILLING_TRIAL_CALLS free trial calls of BILLING_TRIAL_CALL_MINUTES each.
 # How a Deaf user's session is collected when it ends: "" (off, the charge waits), "fake" (testing only,
 # no money moves) or later "flutterwave". Interpreters are only credited once the money is collected.
 SESSION_PAYMENT_PROVIDER = env("SESSION_PAYMENT_PROVIDER", default="")

@@ -195,3 +195,11 @@ class UsageSerializer(serializers.Serializer):
     emergency_calls_left = serializers.IntegerField(allow_null=True)
     by_staff = UsageStaffSerializer(many=True)
     sessions = UsageSessionSerializer(many=True)
+
+
+class DeafRateSerializer(serializers.Serializer):
+    """What a Deaf user's own sessions cost: the Starter price per minute after their free trial calls."""
+
+    rate_per_minute = serializers.IntegerField()
+    trial_calls_left = serializers.IntegerField()
+    trial_call_minutes = serializers.IntegerField()
