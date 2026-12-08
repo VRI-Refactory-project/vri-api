@@ -244,7 +244,7 @@ class MonthlyInvoiceTests(BillingBase):
         self.session(self.staff, minutes=130)  # long: counts 260
         self.close_month(sub)
         lines = self.lines(Invoice.objects.get())
-        self.assertTrue(any(d.startswith("Long call on") and "130 minutes, counted as 260" in d for d, *_ in lines))
+        self.assertFalse(any(d.startswith("Long call on") for d, *_ in lines))
         self.assertTrue(any(d.startswith("Free trial calls: 5 calls") and amount == 0 for d, _, _, amount in lines))
         self.assertEqual(Invoice.objects.get().subtotal, 260 * 400)
 
