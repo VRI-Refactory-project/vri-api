@@ -228,3 +228,12 @@ class DailyLimitTests(SchedulingBase):
             by=make_user(User.Role.DEAF_HOH),
         )
         self.assertFalse(scheduling.over_daily_limit(self.interpreter, other))
+
+    def test_a_full_day_interpreter_is_not_offered_more(self):
+        self.assertNotIn(self.interpreter, scheduling.candidates_for(self.extra))
+        offered = ScheduledSessionOffer.objects.filter(session=self.extra, interpreter=self.interpreter)
+        self.assertFalse(offered.exists())
+
+    def test_under_the_limit_is_fine(self):
+        with override_settings(INTERPRETER_MAX_MINUTES_PER_DAY=600):
+            self.assertIn(self.interpreter, scheduling.candidates_for(self.extra))

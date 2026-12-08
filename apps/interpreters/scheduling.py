@@ -224,7 +224,7 @@ def is_free_for(profile, session):
             and opens <= start.time()
             and end.time() <= closes
         )
-    if not covered:
+    if not covered or over_daily_limit(profile, session):
         return False
     return not any(
         overlaps(session, other) for other in _confirmed_around(session, profile)
