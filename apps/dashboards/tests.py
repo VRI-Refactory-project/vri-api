@@ -151,7 +151,8 @@ class AdminDashboardTests(TestCase):
         self.assertEqual(data["available_interpreters"], 1)
         self.assertEqual(data["offline_interpreters"], 1)
 
-    def test_deactivated_users_are_not_counted(self):
+    # def test_deactivated_users_are_not_counted(self):
+    def test_deactivated_users_are_not_counted_availability(self):
         make_user(User.Role.DEAF_HOH, "0700000330", is_active=False)
         data = self.client.get("/api/v1/dashboard/admin/").json()
         self.assertEqual(data["users_by_role"]["deaf_hoh"], 0)
