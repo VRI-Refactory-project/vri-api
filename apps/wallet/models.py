@@ -60,6 +60,9 @@ class WalletEntry(models.Model):
     failure_reason = models.CharField(max_length=200, blank=True)
     created_at = models.DateTimeField(default=timezone.now, db_index=True)
     completed_at = models.DateTimeField(null=True, blank=True)
+    # A session earning can be withdrawn from this moment (INTERPRETER_EARNING_WAIT_DAYS after the call).
+    # Empty: at once.
+    available_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at", "-id"]

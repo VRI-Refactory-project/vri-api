@@ -73,6 +73,9 @@ class EntrySerializer(serializers.Serializer):
     phone_ending = serializers.CharField(help_text="Last four digits only.")
     created_at = serializers.DateTimeField()
     completed_at = serializers.DateTimeField(allow_null=True)
+    available_at = serializers.DateTimeField(
+        allow_null=True, help_text="A session earning can be withdrawn from then; empty: at once."
+    )
 
 
 def entry_data(entry):
@@ -89,6 +92,7 @@ def entry_data(entry):
         "phone_ending": entry.phone_number[-4:],
         "created_at": entry.created_at,
         "completed_at": entry.completed_at,
+        "available_at": entry.available_at,
     }
 
 
@@ -98,7 +102,12 @@ class WalletSerializer(serializers.Serializer):
         help_text="False while no payment provider keys are set."
     )
     available = serializers.IntegerField()
-    pending = serializers.IntegerField()
+    pending = serializers.IntegerField(
+        help_text="On its way: waiting top-ups, and earnings that cannot be withdrawn yet."
+    )
+    earning_wait_days = serializers.IntegerField(
+        help_text="Days after a call before an interpreter can withdraw its earning."
+    )
     earned = serializers.IntegerField(
         help_text="Everything that has come in and settled, whether or not it was paid out since."
     )

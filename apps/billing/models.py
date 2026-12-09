@@ -261,6 +261,11 @@ class SessionCharge(models.Model):
     earning_entry = models.OneToOneField(
         "wallet.WalletEntry", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
     )
+    # An institution's free trial call: the earning for its free minutes, paid by SignConnect and available
+    # at once (earning_entry then holds the rest, which waits for the institution's invoice to be paid).
+    free_earning_entry = models.OneToOneField(
+        "wallet.WalletEntry", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
     # --- a Deaf user's own session (deaf_pricing.price, written once with the session) ---
     # first_session, eligible_for_subsidy, subsidised_minutes and subsidy_cost are from the old price list,
     # kept so sessions charged before the Starter rate still read.

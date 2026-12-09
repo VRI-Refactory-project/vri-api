@@ -32,10 +32,16 @@ def balance(user):
     """What the person can spend now, and what is still on its way in.
 
     Pending money out (a payout waiting for an administrator) is already held back, so it cannot be
-    spent twice. Failed entries never count.
+    spent twice. Failed entries never count. An interpreter's session earning is pending until its
+    available_at, and while the institution has not paid for the call yet.
     """
+    now = timezone.now()
+    ready = Q(available_at__isnull=True) | Q(available_at__lte=now)
     totals = user.wallet_entries.aggregate(
-        settled=Sum("amount", filter=Q(status=WalletEntry.Status.COMPLETED)),
+        settled=Sum("amount", filter=Q(status=WalletEntry.Status.COMPLETED) & ready),
+        not_yet=Sum(
+            "amount", filter=Q(status=WalletEntry.Status.COMPLETED, amount__gt=0, available_at__gt=now)
+        ),
         held=Sum("amount", filter=Q(status=WalletEntry.Status.PENDING, amount__lt=0)),
         incoming=Sum(
             "amount", filter=Q(status=WalletEntry.Status.PENDING, amount__gt=0)
@@ -46,7 +52,8 @@ def balance(user):
     )
     return {
         "available": (totals["settled"] or 0) + (totals["held"] or 0),
-        "pending": totals["incoming"] or 0,
+        # Still on its way: waiting top-ups, and earnings that cannot be withdrawn yet.
+        "pending": (totals["incoming"] or 0) + (totals["not_yet"] or 0),
         # Everything that has ever come in, paid out or not (the interpreter's "total earnings").
         "earned": totals["earned"] or 0,
     }
