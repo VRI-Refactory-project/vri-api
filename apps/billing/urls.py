@@ -1,8 +1,22 @@
 from django.urls import path
 
-from . import money_views, views
+from . import money_views, one_off_views, views
 
 urlpatterns = [
+    # Card G: the landing page's "Book an interpreter" form (no sign-in)
+    path("one-off/", one_off_views.OneOffRequestView.as_view(), name="billing-one-off-request"),
+    path("one-off/rate/", one_off_views.OneOffRateView.as_view(), name="billing-one-off-rate"),
+    path("admin/one-off/", one_off_views.AdminOneOffListView.as_view(), name="billing-admin-one-off"),
+    path(
+        "admin/one-off/<int:pk>/accept/",
+        one_off_views.AdminOneOffAcceptView.as_view(),
+        name="billing-admin-one-off-accept",
+    ),
+    path(
+        "admin/one-off/<int:pk>/decline/",
+        one_off_views.AdminOneOffDeclineView.as_view(),
+        name="billing-admin-one-off-decline",
+    ),
     # Institution administrators
     path("plans/", views.PlanListView.as_view(), name="billing-plans"),
     path("subscription/", views.SubscriptionView.as_view(), name="billing-subscription"),

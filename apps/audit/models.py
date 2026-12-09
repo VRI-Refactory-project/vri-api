@@ -58,6 +58,8 @@ class AuditLog(models.Model):
         MONEY_OPENING_BALANCE = "money_opening_balance", "Administrator set an account's opening balance"
         MONEY_TRANSFER = "money_transfer", "Administrator recorded money moved between SignConnect's accounts"
         MINUTES_CREDITED = "minutes_credited", "Administrator gave an institution minutes back"
+        ONE_OFF_ACCEPTED = "one_off_accepted", "Administrator accepted a one-off booking request"
+        ONE_OFF_DECLINED = "one_off_declined", "Administrator declined a one-off booking request"
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

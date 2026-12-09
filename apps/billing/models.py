@@ -160,6 +160,7 @@ class Invoice(models.Model):
         PLAN = "plan", "Plan"
         TOPUP = "topup", "Extra minutes"  # batch 3 packs, no longer sold
         OVERAGE = "overage", "Minutes used"
+        ONE_OFF = "one_off", "One-off booking"
 
     number = models.CharField(max_length=24, unique=True)
     kind = models.CharField(max_length=10, choices=Kind.choices, default=Kind.PLAN)
@@ -458,3 +459,54 @@ class MinuteCredit(models.Model):
 
     def __str__(self):
         return f"{self.minutes} min for {self.institution}: {self.reason}"
+
+
+class OneOffBooking(models.Model):
+    """Card G: an organisation without an account books an interpreter from the landing page.
+
+    Paid first: a SignConnect administrator reviews the request; accepting it gives the organisation a simple
+    institution account (Starter, no free trial calls) and an invoice for the length booked at the Starter
+    rate; once the payment is recorded the session is booked and offered to interpreters. Its minutes are
+    prepaid, so they are never charged again (minutes run over the booked length go on the monthly invoice).
+    """
+
+    class Status(models.TextChoices):
+        REQUESTED = "requested", "Waiting for review"
+        ACCEPTED = "accepted", "Invoice sent, waiting for payment"
+        CONFIRMED = "confirmed", "Paid and booked"
+        DECLINED = "declined", "Declined"
+
+    organisation_name = models.CharField(max_length=200)
+    tin = models.CharField(max_length=20, blank=True, default="")
+    contact_name = models.CharField(max_length=150)
+    email = models.EmailField()
+    phone = models.CharField(max_length=20, help_text="Digits with the country code, e.g. 256772123456.")
+    date = models.DateField()
+    time = models.TimeField()
+    duration = models.PositiveIntegerField(help_text="Minutes booked.")
+    session_type = models.CharField(max_length=20)
+    note = models.CharField(max_length=500, blank=True, default="")
+    rate = models.PositiveIntegerField(help_text="Whole UGX per minute when it was requested (the Starter rate).")
+    price = models.PositiveBigIntegerField(help_text="Whole UGX: duration x rate.")
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.REQUESTED, db_index=True)
+    decline_reason = models.CharField(max_length=300, blank=True, default="")
+    institution = models.ForeignKey(
+        "institutions.InstitutionProfile", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    invoice = models.OneToOneField(
+        Invoice, on_delete=models.PROTECT, null=True, blank=True, related_name="one_off_booking"
+    )
+    # The booked session's blocks (at most 2 hours each), once it is paid.
+    sessions = models.ManyToManyField("interpreters.ScheduledSession", blank=True, related_name="one_off_bookings")
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return f"{self.organisation_name}, {self.date} {self.time:%H:%M} ({self.get_status_display()})"
