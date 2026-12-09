@@ -14,9 +14,10 @@ from django.conf import settings
 from django.db import IntegrityError
 
 from . import payments, services
-from .models import PaymentMethod, WalletEntry
+from .models import BankAccount, PaymentMethod, WalletEntry
 from .providers import ProviderError, ProviderNotConfigured, get_provider
 from .serializers import (
+    BankAccountSerializer,
     EntrySerializer,
     PaymentMethodSerializer,
     PaymentsSerializer,
@@ -236,13 +237,38 @@ class PayoutCreateView(APIView):
         data = serializer.validated_data
         try:
             entry = services.request_payout(
-                request.user, data["amount"], data["phone_number"], data["network"]
+                request.user,
+                data["amount"],
+                data["phone_number"],
+                data["network"],
+                bank_details=data.get("bank_details", ""),
             )
         except services.InsufficientFunds:
             raise ValidationError(
                 {"amount": ["You do not have enough in your wallet."]}
             ) from None
         return Response(entry_data(entry), status=status.HTTP_201_CREATED)
+
+
+class BankAccountView(APIView):
+    """Where payouts go when the person chooses a bank account instead of mobile money."""
+
+    permission_classes = [IsInterpreter | IsDeafUser]
+
+    @extend_schema(
+        tags=TAGS, summary="My bank details for payouts (null if none)", responses={200: BankAccountSerializer}
+    )
+    def get(self, request):
+        account = BankAccount.objects.filter(user=request.user).first()
+        return Response(BankAccountSerializer(account).data if account else None)
+
+    @extend_schema(tags=TAGS, summary="Save my bank details for payouts", request=BankAccountSerializer,
+                   responses={200: BankAccountSerializer})
+    def put(self, request):
+        serializer = BankAccountSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        account, _ = BankAccount.objects.update_or_create(user=request.user, defaults=serializer.validated_data)
+        return Response(BankAccountSerializer(account).data)
 
 
 class FlutterwaveWebhookView(APIView):

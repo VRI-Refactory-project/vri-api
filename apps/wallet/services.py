@@ -161,6 +161,9 @@ def settle_topup(reference, verification):
             return entry
         entry.provider_ref = verification.provider_ref or entry.provider_ref
         _finish(entry, WalletEntry.Status.COMPLETED)
+        from apps.billing import money
+
+        money.topup_received(entry)  # into SignConnect's account (WALLET_TOPUP_ACCOUNT)
         create_notification(
             user=entry.user,
             title="Top-up received",
@@ -185,8 +188,9 @@ def refresh_topup(entry):
 # --- payouts ---
 
 
-def request_payout(user, amount, phone, network):
-    """Hold back the money and ask an administrator to send it. Raises InsufficientFunds."""
+def request_payout(user, amount, phone="", network="", *, bank_details=""):
+    """Hold back the money and ask an administrator to send it: to mobile money (phone, network), or to a
+    bank account (bank_details, copied from the person's saved bank details). Raises InsufficientFunds."""
     with transaction.atomic():
         # Lock the person's row so two requests at once cannot both spend the same money.
         User.objects.select_for_update().get(pk=user.pk)
@@ -197,13 +201,18 @@ def request_payout(user, amount, phone, network):
             kind=WalletEntry.Kind.PAYOUT,
             amount=-amount,
             reference=_new_reference("payout"),
-            phone_number=phone,
-            network=network,
-            description=f"Payout to {network.title()} Mobile Money",
+            phone_number="" if bank_details else phone,
+            network="" if bank_details else network,
+            bank_details=bank_details,
+            description="Payout to bank account" if bank_details else f"Payout to {network.title()} Mobile Money",
         )
 
 
-def _settle_payout(entry_id, status, reason="", provider_ref=""):
+class PayoutError(Exception):
+    """A payout cannot be settled as asked (the message says why)."""
+
+
+def _settle_payout(entry_id, status, reason="", provider_ref="", *, sent_from="", transfer_charge=0, user=None):
     with transaction.atomic():
         entry = (
             WalletEntry.objects.select_for_update()
@@ -212,14 +221,26 @@ def _settle_payout(entry_id, status, reason="", provider_ref=""):
         )
         if entry is None or entry.status != WalletEntry.Status.PENDING:
             return None
-        entry.provider_ref = provider_ref
-        _finish(entry, status, reason)
         paid = status == WalletEntry.Status.COMPLETED
+        if paid and not 0 <= transfer_charge < -entry.amount:
+            raise PayoutError("The charge must be less than the amount.")
+        entry.provider_ref = provider_ref
+        if paid:
+            entry.transfer_charge = transfer_charge
+            entry.save(update_fields=["transfer_charge"])
+        _finish(entry, status, reason)
+        if paid and sent_from:
+            from apps.billing import money
+
+            money.payout_sent(entry, sent_from, user)
+        where = "bank account" if entry.bank_details else "mobile money"
+        sent = -entry.amount - entry.transfer_charge
+        charge = f" (UGX {entry.transfer_charge:,} was charged for sending it)" if entry.transfer_charge else ""
         create_notification(
             user=entry.user,
             title="Payout sent" if paid else "Payout not sent",
             body=(
-                f"UGX {-entry.amount:,} was sent to your mobile money."
+                f"UGX {sent:,} was sent to your {where}{charge}."
                 if paid
                 else f"Your payout of UGX {-entry.amount:,} was not sent and the money is back in your wallet."
             ),
@@ -228,10 +249,16 @@ def _settle_payout(entry_id, status, reason="", provider_ref=""):
         return entry
 
 
-def complete_payout(entry_id, provider_ref=""):
-    """An administrator has sent the money."""
+def complete_payout(entry_id, provider_ref="", *, sent_from="", transfer_charge=0, user=None):
+    """An administrator has sent the money, from one of SignConnect's accounts (`sent_from`). The transfer
+    charge is the person's: they receive the amount less the charge. Raises PayoutError."""
     return _settle_payout(
-        entry_id, WalletEntry.Status.COMPLETED, provider_ref=provider_ref
+        entry_id,
+        WalletEntry.Status.COMPLETED,
+        provider_ref=provider_ref,
+        sent_from=sent_from,
+        transfer_charge=transfer_charge,
+        user=user,
     )
 
 

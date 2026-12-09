@@ -387,6 +387,7 @@ class AdminMarkPaidView(_AdminInvoiceAction):
             wht_amount=data.get("wht_amount", 0),
             wht_certificate=data.get("wht_certificate", ""),
             paid_on=data.get("paid_on"),
+            paid_to=data["paid_to"],
             request=request,
         )
 
@@ -435,4 +436,5 @@ class AdminCompanyDetailsView(APIView):
     def get(self, request):
         details = company.company_details()
         details["bank"] = [{"label": label, "value": value} for label, value in details["bank"]]
+        details["airtel"] = [{"label": label, "value": value} for label, value in details["airtel"]]
         return Response(details)

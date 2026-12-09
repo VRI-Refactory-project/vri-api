@@ -225,7 +225,30 @@ def _payment_and_terms(details, reference, terms):
             ]
         )
     )
-    pay = [_p("HOW TO PAY", LABEL), Spacer(1, 4), _p("Bank transfer (EFT or RTGS) to:", SMALL), Spacer(1, 4), bank]
+    airtel = Table(
+        [[_p(label, SMALL), _p(value, BOLD)] for label, value in details["airtel"]],
+        colWidths=[82, half - 82 - 24],
+    )
+    airtel.setStyle(
+        TableStyle(
+            [
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 2),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ]
+        )
+    )
+    pay = [
+        _p("HOW TO PAY", LABEL),
+        Spacer(1, 4),
+        _p("Bank transfer (EFT or RTGS) to:", SMALL),
+        Spacer(1, 4),
+        bank,
+        Spacer(1, 6),
+        _p("Or Airtel Money to our merchant account (quote the reference):", SMALL),
+        Spacer(1, 4),
+        airtel,
+    ]
     notes = [_p("TERMS", LABEL), Spacer(1, 4)]
     for term in filter(None, terms):
         notes += [_p(term, SMALL), Spacer(1, 3)]

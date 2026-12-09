@@ -359,6 +359,11 @@ SIGNCONNECT_BANK_ACCOUNT_NAME = env("SIGNCONNECT_BANK_ACCOUNT_NAME", default="")
 SIGNCONNECT_BANK_ACCOUNT_NUMBER = env("SIGNCONNECT_BANK_ACCOUNT_NUMBER", default="")
 SIGNCONNECT_BANK_BRANCH = env("SIGNCONNECT_BANK_BRANCH", default="")
 SIGNCONNECT_BANK_SWIFT = env("SIGNCONNECT_BANK_SWIFT", default="")
+# The Airtel Money merchant account institutions can also pay invoices to (printed on invoices).
+SIGNCONNECT_AIRTEL_MERCHANT_CODE = env("SIGNCONNECT_AIRTEL_MERCHANT_CODE", default="")
+SIGNCONNECT_AIRTEL_MERCHANT_NAME = env("SIGNCONNECT_AIRTEL_MERCHANT_NAME", default="")
+# Which of SignConnect's accounts Deaf users' mobile money top-ups settle into: "airtel_merchant" or "bank".
+WALLET_TOPUP_ACCOUNT = env("WALLET_TOPUP_ACCOUNT", default="airtel_merchant")
 # SignConnect is not VAT registered: invoices charge no VAT. Institutions that withhold tax (government,
 # large companies, NGOs) may deduct this percentage and pay it to URA, then send SignConnect the WHT
 # certificate; the invoice is still paid in full (bank payment + withholding tax).

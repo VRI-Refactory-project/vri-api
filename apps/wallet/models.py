@@ -60,6 +60,11 @@ class WalletEntry(models.Model):
     failure_reason = models.CharField(max_length=200, blank=True)
     created_at = models.DateTimeField(default=timezone.now, db_index=True)
     completed_at = models.DateTimeField(null=True, blank=True)
+    # A payout to a bank account: where it goes (copied from the person's bank details when they asked).
+    bank_details = models.CharField(max_length=200, blank=True)
+    # A payout: what the bank or mobile money charged to send it. The person bears it: they receive
+    # amount - transfer_charge.
+    transfer_charge = models.PositiveBigIntegerField(default=0)
     # A session earning can be withdrawn from this moment (INTERPRETER_EARNING_WAIT_DAYS after the call).
     # Empty: at once.
     available_at = models.DateTimeField(null=True, blank=True)
@@ -115,3 +120,21 @@ class PaymentMethod(models.Model):
 
     def __str__(self):
         return f"{self.user_id} {self.network} ({'selected' if self.is_selected else 'saved'})"
+
+
+class BankAccount(models.Model):
+    """Where an interpreter wants payouts sent when they choose a bank instead of mobile money."""
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="bank_account")
+    bank_name = models.CharField(max_length=80)
+    account_name = models.CharField(max_length=120)
+    account_number = models.CharField(max_length=40)
+    branch = models.CharField(max_length=80, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def summary(self):
+        branch = f", {self.branch}" if self.branch else ""
+        return f"{self.bank_name}{branch}: {self.account_name}, {self.account_number}"[:200]
+
+    def __str__(self):
+        return f"{self.user_id}: {self.summary()}"

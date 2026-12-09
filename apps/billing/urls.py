@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import money_views, views
 
 urlpatterns = [
     # Institution administrators
@@ -29,4 +29,19 @@ urlpatterns = [
         name="billing-admin-wht-certificate",
     ),
     path("admin/company/", views.AdminCompanyDetailsView.as_view(), name="billing-admin-company"),
+    path("admin/money/", money_views.AdminMoneyView.as_view(), name="billing-admin-money"),
+    path("admin/money/pool/", money_views.AdminPoolView.as_view(), name="billing-admin-pool"),
+    path("admin/money/export/", money_views.AdminMoneyExportView.as_view(), name="billing-admin-money-export"),
+    path(
+        "admin/money/opening-balance/",
+        money_views.AdminOpeningBalanceView.as_view(),
+        name="billing-admin-opening-balance",
+    ),
+    path("admin/money/transfers/", money_views.AdminTransferView.as_view(), name="billing-admin-transfer"),
+    path("admin/overview/", money_views.AdminOverviewView.as_view(), name="billing-admin-overview"),
+    path(
+        "admin/institutions/<int:pk>/credits/",
+        money_views.AdminCreditView.as_view(),
+        name="billing-admin-credit",
+    ),
 ]
