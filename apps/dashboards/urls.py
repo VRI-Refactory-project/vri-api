@@ -128,4 +128,9 @@ urlpatterns = [
         views.AdminAuditLogsView.as_view(),
         name="dashboard-admin-audit-logs",
     ),
+    path(
+        "admin/interpreter-availability/",
+        views.AdminInterpreterAvailabilityView.as_view(),
+        name="dashboard-admin-interpreter-availability",
+    ),
 ]
