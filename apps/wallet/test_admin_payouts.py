@@ -29,6 +29,8 @@ class AdminPayoutTests(APITestCase):
         return self.client.get(reverse("administration:admin-payouts"), params)
 
     def settle(self, name, payout, **body):
+        if name == "complete":
+            body.setdefault("sent_from", "bank")  # which of SignConnect's accounts it was sent from (Batch B)
         return self.client.post(
             reverse(f"administration:admin-payout-{name}", args=[payout.pk]), body, format="json"
         )

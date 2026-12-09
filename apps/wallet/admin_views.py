@@ -16,6 +16,8 @@ from apps.administration.views import IsAdminUserPermission
 from apps.audit import services as audit
 from apps.audit.models import AuditLog
 
+from apps.billing.models import MoneyAccount
+
 from . import services
 from .models import WalletEntry
 
@@ -28,7 +30,7 @@ STATUSES = {
 
 
 def payouts():
-    return WalletEntry.objects.filter(kind=WalletEntry.Kind.PAYOUT).select_related("user")
+    return WalletEntry.objects.filter(kind=WalletEntry.Kind.PAYOUT).select_related("user", "money_movement")
 
 
 class AdminPayoutSerializer(serializers.ModelSerializer):
@@ -47,14 +49,28 @@ class AdminPayoutSerializer(serializers.ModelSerializer):
             "interpreter_id",
             "interpreter_name",
             "amount",
+            "method",
             "network",
             "phone_number",
+            "bank_details",
+            "transfer_charge",
+            "sent_from",
             "status",
             "failure_reason",
             "provider_ref",
             "requested_at",
             "settled_at",
         ]
+
+    method = serializers.SerializerMethodField()
+    sent_from = serializers.SerializerMethodField()
+
+    def get_method(self, entry):
+        return "bank" if entry.bank_details else "mobile_money"
+
+    def get_sent_from(self, entry):
+        movement = getattr(entry, "money_movement", None)
+        return movement.account if movement else ""
 
     def get_amount(self, entry):
         return -entry.amount  # stored as money going out; shown as the amount to send
@@ -63,6 +79,10 @@ class AdminPayoutSerializer(serializers.ModelSerializer):
 class SettleSerializer(serializers.Serializer):
     provider_ref = serializers.CharField(required=False, allow_blank=True, max_length=64, default="")
     reason = serializers.CharField(required=False, allow_blank=True, max_length=200, default="")
+    # Marking it sent: which of SignConnect's accounts it was sent from, and what sending it cost (the
+    # interpreter receives the amount less the charge).
+    sent_from = serializers.ChoiceField(choices=MoneyAccount.choices, required=False)
+    transfer_charge = serializers.IntegerField(min_value=0, required=False, default=0)
 
 
 class AdminPayoutListView(APIView):
@@ -120,7 +140,16 @@ class _SettleView(APIView):
             request.user,
             request,
             target_user=entry.user,
-            details={"payout": entry.reference, "amount": -entry.amount},
+            details={
+                "payout": entry.reference,
+                "amount": -entry.amount,
+                **(
+                    {"sent_from": serializer.validated_data["sent_from"],
+                     "transfer_charge": serializer.validated_data["transfer_charge"]}
+                    if serializer.validated_data.get("sent_from")
+                    else {}
+                ),
+            },
         )
         entry.refresh_from_db()
         return Response(AdminPayoutSerializer(entry).data, status=status.HTTP_200_OK)
@@ -134,7 +163,18 @@ class AdminPayoutCompleteView(_SettleView):
         return super().post(request, pk)
 
     def settle(self, entry, data):
-        return services.complete_payout(entry.pk, provider_ref=data["provider_ref"])
+        if not data.get("sent_from"):
+            raise ValidationError({"sent_from": ["Choose the account it was sent from."]})
+        try:
+            return services.complete_payout(
+                entry.pk,
+                provider_ref=data["provider_ref"],
+                sent_from=data["sent_from"],
+                transfer_charge=data["transfer_charge"],
+                user=self.request.user,
+            )
+        except services.PayoutError as error:
+            raise ValidationError({"transfer_charge": [str(error)]}) from None
 
 
 class AdminPayoutRejectView(_SettleView):

@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import BillingDetails, BillingPeriod, Invoice, InvoiceLine, Plan, Subscription
+from .models import BillingDetails, BillingPeriod, Invoice, InvoiceLine, MoneyAccount, Plan, Subscription
 
 
 class PlanSerializer(serializers.ModelSerializer):
@@ -108,6 +108,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
             "bill_to_name",
             "paid_at",
             "paid_reference",
+            "paid_to",
             "amount_received",
             "wht_amount",
             "wht_certificate",
@@ -124,6 +125,9 @@ class ReferenceSerializer(serializers.Serializer):
     default the whole total by bank). The WHT certificate number can be given now or later."""
 
     reference = serializers.CharField(max_length=100)
+    paid_to = serializers.ChoiceField(
+        choices=MoneyAccount.choices, default=MoneyAccount.BANK, help_text="Which account the money arrived in."
+    )
     amount_received = serializers.IntegerField(min_value=0, required=False)
     wht_amount = serializers.IntegerField(min_value=0, required=False, default=0)
     wht_certificate = serializers.CharField(max_length=60, required=False, allow_blank=True, default="")
@@ -185,6 +189,7 @@ class UsageSerializer(serializers.Serializer):
     included = serializers.IntegerField()
     used = serializers.IntegerField()
     remaining = serializers.IntegerField()
+    credited = serializers.IntegerField(help_text="Minutes SignConnect gave back this month.")
     percent = serializers.IntegerField()
     extra = serializers.IntegerField()
     extra_charge = serializers.IntegerField()

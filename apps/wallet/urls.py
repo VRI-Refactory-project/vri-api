@@ -22,6 +22,7 @@ urlpatterns = [
         "topups/<str:reference>/", views.TopUpDetailView.as_view(), name="topup-detail"
     ),
     path("payouts/", views.PayoutCreateView.as_view(), name="payout-create"),
+    path("bank-account/", views.BankAccountView.as_view(), name="bank-account"),
     path(
         "webhooks/flutterwave/",
         views.FlutterwaveWebhookView.as_view(),

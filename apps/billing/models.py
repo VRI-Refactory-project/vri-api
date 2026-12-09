@@ -10,6 +10,7 @@ Billing never refuses an emergency session: see services.py.
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 from django.db.models import Q
 
 
@@ -136,6 +137,13 @@ class InvoiceCounter(models.Model):
     last = models.PositiveIntegerField(default=0)
 
 
+class MoneyAccount(models.TextChoices):
+    """SignConnect's accounts that hold money (the pool): what is paid in and out goes through one of them."""
+
+    BANK = "bank", "Bank account"
+    AIRTEL = "airtel_merchant", "Airtel merchant"
+
+
 class Invoice(models.Model):
     """A SignConnect invoice. Never deleted: a mistaken one is cancelled, with a reason.
 
@@ -177,6 +185,8 @@ class Invoice(models.Model):
     bill_to_tin = models.CharField(max_length=20, blank=True, default="")
     paid_at = models.DateTimeField(null=True, blank=True)
     paid_reference = models.CharField(max_length=100, blank=True, default="", help_text="The bank reference.")
+    # Which of SignConnect's accounts the payment arrived in.
+    paid_to = models.CharField(max_length=20, choices=MoneyAccount.choices, blank=True, default="")
     # How it was paid: by bank transfer, plus any withholding tax the institution paid to URA for us.
     amount_received = models.PositiveBigIntegerField(default=0, help_text="Received by bank transfer.")
     wht_amount = models.PositiveBigIntegerField(default=0, help_text="Withholding tax deducted by the institution.")
@@ -381,3 +391,70 @@ class BillingAlert(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["institution", "kind", "key"], name="one_billing_alert_per_key"),
         ]
+
+
+class MoneyMovement(models.Model):
+    """Money into or out of one of SignConnect's accounts (the pool). Written when the money moves: an invoice
+    paid, a Deaf user's top-up, a payout sent, a transfer between the accounts, or the balance an administrator
+    entered from the statement to start from. Never edited; the balance of an account is the sum."""
+
+    class Kind(models.TextChoices):
+        OPENING_BALANCE = "opening_balance", "Opening balance"
+        INVOICE_PAYMENT = "invoice_payment", "Invoice paid"
+        TOPUP = "topup", "Deaf user's top-up"
+        PAYOUT = "payout", "Payout sent"
+        TRANSFER_OUT = "transfer_out", "Moved to the other account"
+        TRANSFER_IN = "transfer_in", "Moved from the other account"
+        TRANSFER_CHARGE = "transfer_charge", "Charge for moving money"
+
+    account = models.CharField(max_length=20, choices=MoneyAccount.choices)
+    kind = models.CharField(max_length=20, choices=Kind.choices)
+    amount = models.BigIntegerField(help_text="Whole UGX: positive in, negative out.")
+    occurred_on = models.DateField(help_text="The day it shows on the statement.")
+    reference = models.CharField(max_length=100, blank=True, default="")
+    description = models.CharField(max_length=200, blank=True, default="")
+    invoice = models.OneToOneField(
+        Invoice, on_delete=models.PROTECT, null=True, blank=True, related_name="money_movement"
+    )
+    wallet_entry = models.OneToOneField(
+        "wallet.WalletEntry", on_delete=models.PROTECT, null=True, blank=True, related_name="money_movement"
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-occurred_on", "-id"]
+        indexes = [models.Index(fields=["account", "occurred_on"])]
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(amount=0), name="money_movement_amount_not_zero"),
+        ]
+
+    def __str__(self):
+        return f"{self.get_account_display()} {self.amount:+,} ({self.get_kind_display()})"
+
+
+class MinuteCredit(models.Model):
+    """Minutes a SignConnect administrator gave an institution back (a failed call, a correction). They come
+    off the minutes charged when the month closes, and the invoice lists them."""
+
+    institution = models.ForeignKey(
+        "institutions.InstitutionProfile", on_delete=models.PROTECT, related_name="minute_credits"
+    )
+    minutes = models.PositiveIntegerField()
+    reason = models.CharField(max_length=200)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+    # The month it came off, once that month is closed. Empty: the current month.
+    usage_window = models.ForeignKey(
+        UsageWindowClose, on_delete=models.PROTECT, null=True, blank=True, related_name="credits"
+    )
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return f"{self.minutes} min for {self.institution}: {self.reason}"

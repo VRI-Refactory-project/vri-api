@@ -55,6 +55,9 @@ class AuditLog(models.Model):
         INVOICE_WHT_CERTIFICATE = "invoice_wht_certificate", "Administrator recorded a WHT certificate"
         PAYOUT_SENT = "payout_sent", "Administrator marked an interpreter payout as sent"
         PAYOUT_REJECTED = "payout_rejected", "Administrator rejected an interpreter payout"
+        MONEY_OPENING_BALANCE = "money_opening_balance", "Administrator set an account's opening balance"
+        MONEY_TRANSFER = "money_transfer", "Administrator recorded money moved between SignConnect's accounts"
+        MINUTES_CREDITED = "minutes_credited", "Administrator gave an institution minutes back"
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

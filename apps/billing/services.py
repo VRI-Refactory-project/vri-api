@@ -37,6 +37,8 @@ from .models import (
     Invoice,
     InvoiceCounter,
     InvoiceLine,
+    MinuteCredit,
+    MoneyAccount,
     Plan,
     SessionCharge,
     Subscription,
@@ -371,10 +373,15 @@ def may_start_session(institution, *, emergency):
 # --- closing a month: what was used ---------------------------------------------------------------
 
 
+def pending_credits(institution, end):
+    """Minutes given back to the institution that have not come off a closed month yet."""
+    return list(MinuteCredit.objects.filter(institution=institution, usage_window__isnull=True, created_at__lt=end))
+
+
 def usage_lines(subscription, start, end):
     """The invoice lines for the minutes used between `start` and `end` on this subscription's terms:
-    minutes beyond the included ones at the plan's rate, and the free trial calls listed.
-    Returns (lines, used units, minutes over)."""
+    minutes beyond the included ones at the plan's rate (less any minutes credited by SignConnect), and the
+    free trial calls and credits listed. Returns (lines, used units, minutes over, credits)."""
     charges = list(
         SessionCharge.objects.filter(
             institution=subscription.institution, ended_at__gte=start, ended_at__lt=end
@@ -383,16 +390,19 @@ def usage_lines(subscription, start, end):
     units = sum(c.units for c in charges)
     included = subscription.minutes_per_month
     rate = subscription.rate_per_minute
-    extra = max(0, units - included)
+    credits = pending_credits(subscription.institution, end)
+    credited = sum(c.minutes for c in credits)
+    extra = max(0, units - included - credited)
     period = f"{_day(start)} to {_day(end)}"
+    less = f", less {credited:,} credited" if credited else ""
     lines = []
     if extra:
         if included:
             lines.append(
-                (f"Extra minutes, {period}: {units:,} used of {included:,} included", extra, rate)
+                (f"Extra minutes, {period}: {units:,} used of {included:,} included{less}", extra, rate)
             )
         else:
-            lines.append((f"Minutes used, {period}", extra, rate))
+            lines.append((f"Minutes used, {period}{less}", extra, rate))
     trial = [c for c in charges if c.trial]
     if trial:
         free = sum(c.free_minutes for c in trial)
@@ -404,15 +414,17 @@ def usage_lines(subscription, start, end):
                 0,
             )
         )
-    return lines, units, extra
+    for credit in credits:
+        lines.append((f"Credit: {credit.minutes:,} minutes ({credit.reason})", 1, 0))
+    return lines, units, extra, credits
 
 
 def _close(subscription, start, end):
     """Record a closed month once. Returns its usage lines (an empty list if it was closed already)."""
     if end <= start or UsageWindowClose.objects.filter(subscription=subscription, window_start=start).exists():
         return []
-    lines, units, extra = usage_lines(subscription, start, end)
-    UsageWindowClose.objects.create(
+    lines, units, extra, credits = usage_lines(subscription, start, end)
+    closed = UsageWindowClose.objects.create(
         subscription=subscription,
         window_start=start,
         window_end=end,
@@ -420,7 +432,27 @@ def _close(subscription, start, end):
         used=units,
         overage=extra,
     )
+    MinuteCredit.objects.filter(pk__in=[c.pk for c in credits]).update(usage_window=closed)
     return lines
+
+
+def credit_minutes(institution, minutes, reason, user, *, request=None):
+    """A SignConnect administrator gives an institution minutes back (e.g. a failed call). They come off the
+    minutes charged when the month closes."""
+    reason = (reason or "").strip()
+    if minutes < 1:
+        raise BillingError("Give at least 1 minute.")
+    if not reason:
+        raise BillingError("Say why, for example the failed call's date.")
+    credit = MinuteCredit.objects.create(institution=institution, minutes=minutes, reason=reason[:200],
+                                         created_by=user)
+    audit.record(
+        AuditLog.Event.MINUTES_CREDITED,
+        user,
+        request,
+        details={"institution": institution.pk, "minutes": minutes, "reason": credit.reason},
+    )
+    return credit
 
 
 def _issue_month_invoice(subscription, lines, *, period, now):
@@ -546,7 +578,8 @@ def _tell_invoice_issued(invoice):
 
 def payment_text(invoice):
     """How an invoice was paid, in words (the receipt and the PDF)."""
-    text = f"{ugx(invoice.amount_received)} by bank transfer (reference {invoice.paid_reference})"
+    how = "by Airtel Money to our merchant account" if invoice.paid_to == MoneyAccount.AIRTEL else "by bank transfer"
+    text = f"{ugx(invoice.amount_received)} {how} (reference {invoice.paid_reference})"
     if invoice.wht_amount:
         certificate = (
             f"certificate {invoice.wht_certificate}" if invoice.wht_certificate else "certificate still to come"
@@ -556,10 +589,13 @@ def payment_text(invoice):
 
 
 def mark_paid(invoice, reference, user, *, amount_received=None, wht_amount=0, wht_certificate="",
-              paid_on=None, request=None, now=None):
-    """The payment is in: by bank transfer, plus any withholding tax the institution deducted (paid to URA
-    for SignConnect). Together they must make the invoice's total. The WHT certificate can come later.
-    `paid_on`: the day the money arrived (default today; payments are often recorded a day or two later)."""
+              paid_on=None, paid_to=MoneyAccount.BANK, request=None, now=None):
+    """The payment is in: by bank transfer (or to the Airtel merchant account, `paid_to`), plus any withholding
+    tax the institution deducted (paid to URA for SignConnect). Together they must make the invoice's total.
+    The WHT certificate can come later. `paid_on`: the day the money arrived (default today; payments are
+    often recorded a day or two later). The money is recorded in the account it arrived in (money.py)."""
+    from . import money
+
     now = now or timezone.now()
     if paid_on is not None:
         today = timezone.localdate(now)
@@ -586,11 +622,13 @@ def mark_paid(invoice, reference, user, *, amount_received=None, wht_amount=0, w
         invoice.status = Invoice.Status.PAID
         invoice.paid_at = now
         invoice.paid_reference = reference
+        invoice.paid_to = paid_to
         invoice.amount_received = received
         invoice.wht_amount = wht_amount
         invoice.wht_certificate = wht_certificate if wht_amount else ""
         invoice.marked_paid_by = user
         invoice.save()
+        money.invoice_paid(invoice, user)
         subscription = invoice.subscription
         if (
             subscription
@@ -609,6 +647,7 @@ def mark_paid(invoice, reference, user, *, amount_received=None, wht_amount=0, w
                 "total": invoice.total,
                 "received": received,
                 "wht": wht_amount,
+                "paid_to": paid_to,
             },
         )
     more = ""

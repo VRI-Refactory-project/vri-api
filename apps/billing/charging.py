@@ -42,7 +42,7 @@ from apps.service_requests.serializers import session_duration_minutes
 
 from . import deaf_pricing
 from .models import Invoice, SessionCharge, Subscription, UsageWindowClose
-from .services import UNPAID, current_subscription, default_plan, trial_calls_used
+from .services import UNPAID, current_subscription, default_plan, pending_credits, trial_calls_used
 
 logger = logging.getLogger(__name__)
 Status = Subscription.Status
@@ -399,7 +399,8 @@ def usage(institution, now=None, *, recent=50):
     used = charges.aggregate(total=Sum("units"))["total"] or 0
     included = subscription.minutes_per_month
     rate = subscription.rate_per_minute
-    extra = max(0, used - included)
+    credited = sum(c.minutes for c in pending_credits(institution, end))
+    extra = max(0, used - included - credited)
     problem = access_problem(institution, now)
     trial_used = trial_calls_used(institution)
 
@@ -425,7 +426,9 @@ def usage(institution, now=None, *, recent=50):
         "days_left": max(0, (timezone.localdate(end) - timezone.localdate(now)).days),
         "included": included,
         "used": used,
-        "remaining": max(0, included - used),
+        "remaining": max(0, included + credited - used),
+        # Minutes SignConnect gave back this month (they come off the minutes charged).
+        "credited": credited,
         "percent": min(100, round(used * 100 / included)) if included else 0,
         "extra": extra,
         "extra_charge": extra * rate,
