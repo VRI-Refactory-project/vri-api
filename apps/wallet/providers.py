@@ -135,5 +135,43 @@ class FlutterwaveProvider:
         return hmac.compare_digest(str(header_value), str(expected))
 
 
+class FakeProvider:
+    """For testing the wallet only: no money moves and nothing is checked. A top-up is "approved" the moment it
+    is asked about. A number ending in 0000 is refused, so a failed top-up can be tried.
+
+    Never switch this on for real users: it adds money to wallets for nothing.
+    """
+
+    name = "fake"
+    is_configured = True
+
+    def ensure_ready(self):
+        pass
+
+    def charge_mobile_money(self, reference, amount, phone, network, email, full_name):
+        if str(phone).endswith("0000"):
+            return Charge("failed", message="Declined (test number)")
+        return Charge("pending", provider_ref=f"fake-{reference}")
+
+    def verify(self, reference):
+        from .models import WalletEntry
+
+        entry = WalletEntry.objects.filter(reference=reference).first()
+        if entry is None or entry.phone_number.endswith("0000"):
+            return Verification("failed")
+        return Verification(
+            "successful",
+            amount=Decimal(entry.amount),
+            currency=entry.currency,
+            provider_ref=f"fake-{reference}",
+        )
+
+    def webhook_is_genuine(self, header_value):
+        return False
+
+
 def get_provider():
+    """WALLET_PROVIDER picks it: "flutterwave" (the real one, off until keys are set) or "fake" (testing)."""
+    if settings.WALLET_PROVIDER == "fake":
+        return FakeProvider()
     return FlutterwaveProvider()

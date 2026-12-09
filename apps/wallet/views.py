@@ -51,11 +51,18 @@ class WalletView(APIView):
         responses={200: WalletSerializer},
     )
     def get(self, request):
+        balance = services.balance(request.user)
+        rate = deaf_pricing.rate_per_minute()
         return Response(
             {
                 "currency": "UGX",
                 "payments_available": get_provider().is_configured,
-                **services.balance(request.user),
+                **balance,
+                "rate_per_minute": rate,
+                "minimum_to_start": settings.WALLET_MIN_START_MINUTES * rate,
+                "minutes_available": balance["available"] // rate if rate else 0,
+                "trial_calls_left": deaf_pricing.trial_calls_left(request.user),
+                "free_minutes": settings.BILLING_TRIAL_CALL_MINUTES,
                 "transactions": [
                     entry_data(e) for e in services.recent_entries(request.user)
                 ],
@@ -211,11 +218,11 @@ class TopUpDetailView(APIView):
 
 
 class PayoutCreateView(APIView):
-    permission_classes = [IsInterpreter]
+    permission_classes = [IsInterpreter | IsDeafUser]
 
     @extend_schema(
         tags=TAGS,
-        summary="Ask for my earnings to be paid out",
+        summary="Ask for money to be paid out: an interpreter's earnings, or a Deaf user's unused wallet money",
         description="The money is held straight away and an administrator sends it.",
         request=PayoutRequestSerializer,
         responses={201: EntrySerializer},

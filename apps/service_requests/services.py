@@ -1,5 +1,4 @@
-"""Creating, offering and cancelling service requests.
-"""
+"""Creating, offering and cancelling service requests."""
 
 from datetime import timedelta
 
@@ -183,11 +182,13 @@ def create_request(
     if priority == ServiceRequest.Priority.EMERGENCY:
         _check_emergency_limit(requester, timezone.now())
     if check_billing:
-        from apps.billing.limits import ensure_may_start
+        from apps.billing.limits import ensure_may_start, ensure_wallet_covers_a_call
 
-        ensure_may_start(
-            user_institution(requester), emergency=priority == ServiceRequest.Priority.EMERGENCY
-        )
+        is_emergency = priority == ServiceRequest.Priority.EMERGENCY
+        institution = user_institution(requester)
+        ensure_may_start(institution, emergency=is_emergency)
+        if institution is None:
+            ensure_wallet_covers_a_call(requester, emergency=is_emergency)
 
     try:
         with transaction.atomic():
@@ -290,7 +291,8 @@ def offer_next(service_request, *, now=None):
                     service_request=service_request,
                     interpreter=profile,
                     offered_at=now,
-                    expires_at=now + timedelta(seconds=offer_expiry_seconds(service_request.priority)),
+                    expires_at=now
+                    + timedelta(seconds=offer_expiry_seconds(service_request.priority)),
                 )
                 offers.append(offer)
                 create_notification(
@@ -349,9 +351,11 @@ def cancel_request(service_request, *, request=None):
                 assigned_interpreter.user,
                 "Session Cancelled",
                 "The requester has cancelled this session.",
-                {"request_id": locked.pk, "status": "CANCELLED"}
+                {"request_id": locked.pk, "status": "CANCELLED"},
             )
-            InterpreterProfile.objects.filter(pk=assigned_interpreter.pk).update(is_available=True)
+            InterpreterProfile.objects.filter(pk=assigned_interpreter.pk).update(
+                is_available=True
+            )
         locked.offers.filter(outcome=RequestOffer.Outcome.PENDING).update(
             outcome=RequestOffer.Outcome.WITHDRAWN, responded_at=now
         )
@@ -451,7 +455,10 @@ def _end_video_session(service_request, now):
     from apps.realtime.models import VideoSession
 
     video_session = VideoSession.objects.filter(service_request=service_request).first()
-    if video_session is None or video_session.status in (VideoSession.Status.ENDED, VideoSession.Status.FAILED):
+    if video_session is None or video_session.status in (
+        VideoSession.Status.ENDED,
+        VideoSession.Status.FAILED,
+    ):
         return  # already over: keep the outcome that was recorded
     video_session.status = VideoSession.Status.ENDED
     video_session.ended_at = video_session.ended_at or now
@@ -728,10 +735,13 @@ def fail_overdue_requests(*, now=None, service_request=None):
     """Mark requests that have waited too long as failed. Returns how many."""
     now = now or timezone.now()
     # Each priority has its own maximum wait: emergencies fail sooner than normal requests (V2-024).
-    overdue = ServiceRequest.objects.filter(status=ServiceRequest.Status.PENDING).filter(
+    overdue = ServiceRequest.objects.filter(
+        status=ServiceRequest.Status.PENDING
+    ).filter(
         Q(
             priority=ServiceRequest.Priority.EMERGENCY,
-            created_at__lte=now - timedelta(seconds=max_wait_seconds(ServiceRequest.Priority.EMERGENCY)),
+            created_at__lte=now
+            - timedelta(seconds=max_wait_seconds(ServiceRequest.Priority.EMERGENCY)),
         )
         | Q(
             priority=ServiceRequest.Priority.NORMAL,
@@ -856,4 +866,13 @@ def sweep(*, now=None):
     # Then waiting requests whose requester's app has gone quiet are cancelled (V2-009).
     cancel_disconnected_requests(now=now)
     offered = dispatch_pending(now=now)
-    return {"expired": expired, "offered": offered, "failed": failed}
+    # A Deaf user's call whose wallet has run out ends now.
+    from apps.billing.charging import end_calls_out_of_money
+
+    wallet_ended = end_calls_out_of_money(now=now)
+    return {
+        "expired": expired,
+        "offered": offered,
+        "failed": failed,
+        "wallet_ended": wallet_ended,
+    }

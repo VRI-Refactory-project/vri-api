@@ -103,6 +103,21 @@ class WalletSerializer(serializers.Serializer):
         help_text="Everything that has come in and settled, whether or not it was paid out since."
     )
     transactions = EntrySerializer(many=True)
+    rate_per_minute = serializers.IntegerField(
+        help_text="UGX a minute for a Deaf user's call."
+    )
+    minimum_to_start = serializers.IntegerField(
+        help_text="Balance a Deaf user needs to start a call (15 minutes at the rate)."
+    )
+    minutes_available = serializers.IntegerField(
+        help_text="How many minutes of call the available balance pays for."
+    )
+    trial_calls_left = serializers.IntegerField(
+        help_text="Free trial calls not used yet."
+    )
+    free_minutes = serializers.IntegerField(
+        help_text="Free minutes at the start of each trial call."
+    )
 
 
 class PaymentMethodSerializer(serializers.Serializer):
@@ -156,6 +171,9 @@ class PaymentRowSerializer(serializers.Serializer):
     status = serializers.ChoiceField(
         choices=["successful", "failed", "refunded", "free", "pending", "unbilled"]
     )
+    free_minutes = serializers.IntegerField(
+        help_text="Free trial minutes at the start of the call."
+    )
 
 
 class PaymentSummarySerializer(serializers.Serializer):
@@ -170,8 +188,12 @@ class PaymentSummarySerializer(serializers.Serializer):
 
 class PaymentsSerializer(serializers.Serializer):
     currency = serializers.CharField()
-    free_minutes = serializers.IntegerField(help_text="How many minutes of each free trial call are free.")
+    free_minutes = serializers.IntegerField(
+        help_text="How many minutes of each free trial call are free."
+    )
     trial_calls_left = serializers.IntegerField()
-    rate_per_minute = serializers.IntegerField(help_text="What each paid minute costs (the Starter price).")
+    rate_per_minute = serializers.IntegerField(
+        help_text="What each paid minute costs (the Starter price)."
+    )
     summary = PaymentSummarySerializer()
     history = PaymentRowSerializer(many=True)

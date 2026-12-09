@@ -56,6 +56,15 @@ def recent_entries(user):
     return list(user.wallet_entries.all()[:RECENT_ENTRIES])
 
 
+def _wallet_url(user):
+    """Where a person looks at their money."""
+    return (
+        "/dashboard/deaf/payments"
+        if user.role == User.Role.DEAF_HOH
+        else "/dashboard/interpreter/wallet"
+    )
+
+
 def _new_reference(prefix):
     return f"{prefix}-{uuid.uuid4().hex}"
 
@@ -149,7 +158,7 @@ def settle_topup(reference, verification):
             user=entry.user,
             title="Top-up received",
             body=f"UGX {entry.amount:,} was added to your wallet.",
-            data={"url": "/dashboard/deaf/wallet"},
+            data={"url": _wallet_url(entry.user)},
         )
         return entry
 
@@ -207,7 +216,7 @@ def _settle_payout(entry_id, status, reason="", provider_ref=""):
                 if paid
                 else f"Your payout of UGX {-entry.amount:,} was not sent and the money is back in your wallet."
             ),
-            data={"url": "/dashboard/interpreter/wallet"},
+            data={"url": _wallet_url(entry.user)},
         )
         return entry
 
