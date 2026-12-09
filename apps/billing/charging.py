@@ -18,10 +18,17 @@ For an institution session:
   each its own session with one interpreter, so no minute counts twice;
 - the interpreter earns INTERPRETER_RATE_PER_MINUTE for every minute, whatever the plan (the free trial
   minutes included: the platform covers them), paid into their wallet once.
+
+When an interpreter can withdraw an earning (release_earnings):
+- the free minutes of an institution's trial call: at once (SignConnect pays for them);
+- the rest of an institution's call: it waits (a pending wallet entry) until the month is invoiced and the
+  institution has paid for it, and then until INTERPRETER_EARNING_WAIT_DAYS after the call;
+- a Deaf user's call (already paid from their wallet): INTERPRETER_EARNING_WAIT_DAYS after the call.
 """
 
 import logging
 import math
+from collections import defaultdict
 from datetime import timedelta
 
 from django.conf import settings
@@ -34,8 +41,8 @@ from apps.service_requests.models import ServiceRequest
 from apps.service_requests.serializers import session_duration_minutes
 
 from . import deaf_pricing
-from .models import SessionCharge, Subscription
-from .services import current_subscription, default_plan, trial_calls_used
+from .models import Invoice, SessionCharge, Subscription, UsageWindowClose
+from .services import UNPAID, current_subscription, default_plan, trial_calls_used
 
 logger = logging.getLogger(__name__)
 Status = Subscription.Status
@@ -68,23 +75,111 @@ def interpreter_earning(minutes):
     return minutes * settings.INTERPRETER_RATE_PER_MINUTE
 
 
+def earning_available_at(ended_at):
+    return ended_at + timedelta(days=settings.INTERPRETER_EARNING_WAIT_DAYS)
+
+
 def _pay_interpreter(charge, now):
+    """Put the session's earning in the interpreter's wallet, once. An institution's call waits for its invoice
+    to be paid (a pending entry, see release_earnings); the free minutes of its trial call do not wait at all.
+    Every other earning can be withdrawn INTERPRETER_EARNING_WAIT_DAYS after the call."""
     from apps.wallet.models import WalletEntry
 
-    if charge.earning_entry_id:
+    if charge.earning_entry_id or charge.free_earning_entry_id:
         return
-    entry = WalletEntry.objects.create(
-        user=charge.interpreter,
-        kind=WalletEntry.Kind.SESSION_EARNING,
-        status=WalletEntry.Status.COMPLETED,
-        amount=charge.interpreter_earning,
-        reference=f"earning-{charge.service_request_id}",
-        description=f"Session earning: {charge.minutes} min",
-        service_request_id=charge.service_request_id,
-        completed_at=now,
+    institution_call = charge.payer == SessionCharge.Payer.INSTITUTION
+    free = min(charge.free_minutes * charge.interpreter_rate, charge.interpreter_earning) if institution_call else 0
+    rest = charge.interpreter_earning - free
+    fields = []
+    if free:
+        charge.free_earning_entry = WalletEntry.objects.create(
+            user=charge.interpreter,
+            kind=WalletEntry.Kind.SESSION_EARNING,
+            status=WalletEntry.Status.COMPLETED,
+            amount=free,
+            reference=f"earning-trial-{charge.service_request_id}",
+            description=f"Session earning: {charge.free_minutes} free trial min, paid by SignConnect",
+            service_request_id=charge.service_request_id,
+            completed_at=now,
+        )
+        fields.append("free_earning_entry")
+    if rest:
+        minutes = charge.minutes - (charge.free_minutes if free else 0)
+        charge.earning_entry = WalletEntry.objects.create(
+            user=charge.interpreter,
+            kind=WalletEntry.Kind.SESSION_EARNING,
+            status=WalletEntry.Status.PENDING if institution_call else WalletEntry.Status.COMPLETED,
+            amount=rest,
+            reference=f"earning-{charge.service_request_id}",
+            description=f"Session earning: {minutes} min",
+            service_request_id=charge.service_request_id,
+            completed_at=None if institution_call else now,
+            available_at=earning_available_at(charge.ended_at),
+        )
+        fields.append("earning_entry")
+    if fields:
+        charge.save(update_fields=fields)
+
+
+def _month_paid_for(charge):
+    """Has the institution paid for the month this call counts in? The month must be closed (invoiced), with
+    no unpaid invoice from before its end, nor its own closing invoice unpaid when it charges minutes."""
+    closed = (
+        UsageWindowClose.objects.filter(
+            subscription__institution_id=charge.institution_id,
+            window_start__lte=charge.ended_at,
+            window_end__gt=charge.ended_at,
+        )
+        .select_related("invoice")
+        .order_by("-window_start")
+        .first()
     )
-    charge.earning_entry = entry
-    charge.save(update_fields=["earning_entry"])
+    if closed is None:
+        return False
+    unpaid = Invoice.objects.filter(institution_id=charge.institution_id, status__in=UNPAID)
+    if unpaid.filter(issued_at__lt=closed.window_end).exists():
+        return False
+    return not (closed.overage and closed.invoice_id and closed.invoice.status in UNPAID)
+
+
+def release_earnings(*, institution=None, now=None):
+    """Interpreters' earnings for institution calls stop waiting once the institution has paid for that month
+    (they can then be withdrawn INTERPRETER_EARNING_WAIT_DAYS after the call). Safe to repeat. Returns how
+    many earnings were released."""
+    from apps.notifications.services import create_notification
+    from apps.wallet.models import WalletEntry
+
+    now = now or timezone.now()
+    waiting = SessionCharge.objects.filter(
+        payer=SessionCharge.Payer.INSTITUTION, earning_entry__status=WalletEntry.Status.PENDING
+    ).order_by("ended_at", "id")
+    if institution is not None:
+        waiting = waiting.filter(institution=institution)
+    paid_for = defaultdict(int)
+    released = 0
+    for charge in waiting:
+        if not _month_paid_for(charge):
+            continue
+        with transaction.atomic():
+            entry = WalletEntry.objects.select_for_update().get(pk=charge.earning_entry_id)
+            if entry.status != WalletEntry.Status.PENDING:
+                continue
+            entry.status = WalletEntry.Status.COMPLETED
+            entry.completed_at = now
+            entry.save(update_fields=["status", "completed_at"])
+        paid_for[entry.user] += entry.amount
+        released += 1
+    for user, amount in paid_for.items():
+        create_notification(
+            user=user,
+            title="Institution payment received",
+            body=(
+                f"UGX {amount:,} of your earnings from institution calls has been paid for. You can withdraw each "
+                f"earning {settings.INTERPRETER_EARNING_WAIT_DAYS} days after its call."
+            ),
+            data={"url": "/dashboard/interpreter/wallet"},
+        )
+    return released
 
 
 def charge_session(service_request, *, pay_interpreter=True, now=None):

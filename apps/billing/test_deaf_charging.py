@@ -88,6 +88,11 @@ class DeafChargingTests(DeafBase):
         )
         self.assertEqual(available(self.irene), 2000)
         self.assertEqual(self.earned().get().amount, 9000)
+        # Already paid from the wallet: credited at once, withdrawable 14 days after the call.
+        earning = self.earned().get()
+        self.assertEqual(earning.status, WalletEntry.Status.COMPLETED)
+        self.assertEqual(earning.available_at, charge.ended_at + timedelta(days=14))
+        self.assertEqual(wallet.balance(self.interpreter.user)["available"], 0)
 
     def test_after_the_trial_a_30_minute_call_is_12000_from_the_wallet(self):
         use_trial_calls(self.irene)

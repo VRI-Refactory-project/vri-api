@@ -375,6 +375,9 @@ BILLING_MAX_SESSION_MINUTES = env.int("BILLING_MAX_SESSION_MINUTES", default=480
 # the package. Long bookings are split into BOOKING_BLOCK_MINUTES blocks with one interpreter
 # each, so no minute is ever paid or charged twice.
 INTERPRETER_RATE_PER_MINUTE = env.int("INTERPRETER_RATE_PER_MINUTE", default=300)
+# An earning can be withdrawn this many days after the call (and, for an institution's call, once the
+# institution has paid for that month).
+INTERPRETER_EARNING_WAIT_DAYS = env.int("INTERPRETER_EARNING_WAIT_DAYS", default=14)
 # The most booked time one interpreter can be given on one day (8 hours).
 INTERPRETER_MAX_MINUTES_PER_DAY = env.int(
     "INTERPRETER_MAX_MINUTES_PER_DAY", default=480

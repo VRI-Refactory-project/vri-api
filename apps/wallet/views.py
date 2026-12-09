@@ -58,6 +58,7 @@ class WalletView(APIView):
                 "currency": "UGX",
                 "payments_available": get_provider().is_configured,
                 **balance,
+                "earning_wait_days": settings.INTERPRETER_EARNING_WAIT_DAYS,
                 "rate_per_minute": rate,
                 "minimum_to_start": settings.WALLET_MIN_START_MINUTES * rate,
                 "minutes_available": balance["available"] // rate if rate else 0,
