@@ -570,8 +570,8 @@ def _tell_invoice_issued(invoice):
     body = (
         f"Hello,\n\nInvoice {invoice.number} for {invoice.bill_to_name} is ready: {ugx(invoice.total)}, "
         f"due by {invoice.due_date:%d %b %Y}.\n\n"
-        "Please pay by bank transfer and quote the invoice number as the payment reference. The bank "
-        "details are on the invoice, which you can download from Billing in SignConnect.\n"
+        "Please pay by bank transfer or Airtel Money and quote the invoice number as the payment reference. "
+        "The payment details are on the invoice, which you can download from Billing in SignConnect.\n"
     )
     _tell_institution(invoice.institution, f"SignConnect invoice {invoice.number}", body, button_label="View invoice")
 
@@ -665,6 +665,9 @@ def mark_paid(invoice, reference, user, *, amount_received=None, wht_amount=0, w
     from .charging import release_earnings
 
     release_earnings(institution=invoice.institution, now=now)  # the interpreters' earnings it paid for
+    from .one_off import invoice_paid as one_off_paid
+
+    one_off_paid(invoice, now=now)  # a one-off booking's invoice: book the session (Card G)
     return invoice
 
 

@@ -295,6 +295,7 @@ REST_FRAMEWORK = {
         "recovery_confirm": "10/minute",
         "email_verify_resend": "5/hour",
         "email_verify_confirm": "10/minute",
+        "one_off_booking": "10/hour",
     },
 }
 

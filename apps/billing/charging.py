@@ -40,7 +40,7 @@ from django.utils import timezone
 from apps.service_requests.models import ServiceRequest
 from apps.service_requests.serializers import session_duration_minutes
 
-from . import deaf_pricing
+from . import deaf_pricing, one_off
 from .models import Invoice, SessionCharge, Subscription, UsageWindowClose
 from .services import UNPAID, current_subscription, default_plan, pending_credits, trial_calls_used
 
@@ -92,15 +92,22 @@ def _pay_interpreter(charge, now):
     rest = charge.interpreter_earning - free
     fields = []
     if free:
+        # A trial call's free minutes: SignConnect pays, at once. A one-off booking's prepaid minutes (Card G):
+        # the money is already in, so like a Deaf user's call they wait only the days after the call.
         charge.free_earning_entry = WalletEntry.objects.create(
             user=charge.interpreter,
             kind=WalletEntry.Kind.SESSION_EARNING,
             status=WalletEntry.Status.COMPLETED,
             amount=free,
-            reference=f"earning-trial-{charge.service_request_id}",
-            description=f"Session earning: {charge.free_minutes} free trial min, paid by SignConnect",
+            reference=f"earning-{'trial' if charge.trial else 'prepaid'}-{charge.service_request_id}",
+            description=(
+                f"Session earning: {charge.free_minutes} free trial min, paid by SignConnect"
+                if charge.trial
+                else f"Session earning: {charge.free_minutes} min, paid in advance (one-off booking)"
+            ),
             service_request_id=charge.service_request_id,
             completed_at=now,
+            available_at=None if charge.trial else earning_available_at(charge.ended_at),
         )
         fields.append("free_earning_entry")
     if rest:
@@ -211,8 +218,15 @@ def charge_session(service_request, *, pay_interpreter=True, now=None):
             institution = InstitutionProfile.objects.select_for_update().get(
                 pk=service_request.institution_id
             )
-            trial = trial_calls_used(institution) < settings.BILLING_TRIAL_CALLS
-            free = min(minutes, settings.BILLING_TRIAL_CALL_MINUTES) if trial else 0
+            # A one-off booking (Card G) paid for its minutes in advance: only minutes run past them count,
+            # and its account has no free trial calls.
+            prepaid = one_off.prepaid_minutes(service_request)
+            trial = (
+                not prepaid
+                and not one_off.is_one_off_institution(institution)
+                and trial_calls_used(institution) < settings.BILLING_TRIAL_CALLS
+            )
+            free = min(minutes, settings.BILLING_TRIAL_CALL_MINUTES) if trial else min(minutes, prepaid)
             rate = _plan_rate(institution)
             charge = SessionCharge.objects.create(
                 service_request=service_request,
