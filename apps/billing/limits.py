@@ -67,7 +67,9 @@ def _paused_since(institution, now):
     oldest = long_overdue_invoices(institution, now).order_by("due_date").first()
     if oldest is None:
         return start_of_day(timezone.localdate(now))
-    return start_of_day(oldest.due_date + timedelta(days=settings.BILLING_OVERDUE_GRACE_DAYS + 1))
+    return start_of_day(
+        oldest.due_date + timedelta(days=settings.BILLING_OVERDUE_GRACE_DAYS + 1)
+    )
 
 
 def _calls_paused(left):
@@ -168,7 +170,29 @@ def emergency_started_safely(service_request):
     try:
         emergency_started(service_request)
     except Exception:  # noqa: BLE001 (logged; must never get in the way of an emergency call)
-        logger.exception("billing_emergency_alert_failed request=%s", service_request.pk)
+        logger.exception(
+            "billing_emergency_alert_failed request=%s", service_request.pk
+        )
+
+
+def ensure_wallet_covers_a_call(user, *, emergency, minutes=None):
+    """A Deaf user's call needs money in the wallet: at least ``WALLET_MIN_START_MINUTES`` (15) minutes at the
+    Starter price, or for a booked call the minutes they picked (never fewer than 15). A free trial call needs
+    nothing, and an emergency is never refused."""
+    from apps.wallet import services as wallet
+
+    from . import deaf_pricing
+
+    if emergency or deaf_pricing.trial_calls_left(user) > 0:
+        return
+    wanted = max(settings.WALLET_MIN_START_MINUTES, minutes or 0)
+    needed = wanted * deaf_pricing.rate_per_minute()
+    if wallet.balance(user)["available"] < needed:
+        raise BillingBlocked(
+            "wallet_too_low",
+            f"You need at least UGX {needed:,} in your wallet ({wanted} minutes) to start a call. "
+            "Please add money on My Payments.",
+        )
 
 
 # --- reminders -------------------------------------------------------------------------------------
@@ -186,12 +210,17 @@ def _once(institution, kind, key):
 
 def _minutes_and_renewal(subscription, now):
     """One message: the included minutes left this month and when (and for what) the plan renews."""
-    used = units_between(subscription.institution, subscription.current_period_start, subscription.current_period_end)
+    used = units_between(
+        subscription.institution,
+        subscription.current_period_start,
+        subscription.current_period_end,
+    )
     left = max(0, subscription.minutes_per_month - used)
     plan = subscription.next_plan or subscription.plan
     fee = plan.monthly_price if subscription.next_plan_id else subscription.price
-    renewal = f"Your {plan.name} plan renews on {_day(subscription.current_period_end)}" + (
-        f" ({ugx(fee)} a month)." if fee else "."
+    renewal = (
+        f"Your {plan.name} plan renews on {_day(subscription.current_period_end)}"
+        + (f" ({ugx(fee)} a month)." if fee else ".")
     )
     if subscription.minutes_per_month:
         minutes = (
@@ -200,7 +229,9 @@ def _minutes_and_renewal(subscription, now):
             f"at {ugx(subscription.rate_per_minute)} per minute until then."
         )
     else:
-        minutes = f"Calls are charged at {ugx(subscription.rate_per_minute)} per minute."
+        minutes = (
+            f"Calls are charged at {ugx(subscription.rate_per_minute)} per minute."
+        )
     return left, f"{minutes} {renewal}"
 
 
@@ -218,9 +249,14 @@ def _remind(subscription, kind, subject, now):
         return False
     left, text = _minutes_and_renewal(subscription, now)
     InstitutionAlert.objects.create(
-        institution=institution, title=subject, message=text, severity=InstitutionAlert.Severity.WARNING
+        institution=institution,
+        title=subject,
+        message=text,
+        severity=InstitutionAlert.Severity.WARNING,
     )
-    transaction.on_commit(lambda: _tell_institution(institution, subject, f"Hello,\n\n{text}\n"))
+    transaction.on_commit(
+        lambda: _tell_institution(institution, subject, f"Hello,\n\n{text}\n")
+    )
     if kind == BillingAlert.Kind.LOW_MINUTES:
         _tell_staff(institution, "Minutes running low", STAFF_LOW_MINUTES)
     return True
@@ -232,18 +268,28 @@ def check_low_minutes(institution, now=None):
     subscription = current_subscription(institution)
     if subscription is None or not subscription.minutes_per_month:
         return False
-    used = units_between(institution, subscription.current_period_start, subscription.current_period_end)
+    used = units_between(
+        institution, subscription.current_period_start, subscription.current_period_end
+    )
     if subscription.minutes_per_month - used > settings.BILLING_LOW_MINUTES_WARNING:
         return False
     left = max(0, subscription.minutes_per_month - used)
-    return _remind(subscription, BillingAlert.Kind.LOW_MINUTES, f"Only {left:,} minutes left this month", now)
+    return _remind(
+        subscription,
+        BillingAlert.Kind.LOW_MINUTES,
+        f"Only {left:,} minutes left this month",
+        now,
+    )
 
 
 def check_low_minutes_safely(institution):
     try:
         check_low_minutes(institution)
     except Exception:  # noqa: BLE001 (logged; reminders must never get in the way of a session)
-        logger.exception("billing_low_minutes_failed institution=%s", getattr(institution, "pk", None))
+        logger.exception(
+            "billing_low_minutes_failed institution=%s",
+            getattr(institution, "pk", None),
+        )
 
 
 def renewal_reminders(now=None):
@@ -252,11 +298,16 @@ def renewal_reminders(now=None):
     soon = Subscription.objects.filter(
         status__in=OPEN,
         current_period_end__gt=now,
-        current_period_end__lte=now + timedelta(days=settings.BILLING_RENEWAL_REMINDER_DAYS),
+        current_period_end__lte=now
+        + timedelta(days=settings.BILLING_RENEWAL_REMINDER_DAYS),
     ).select_related("plan", "next_plan", "institution")
     told = 0
     for subscription in soon:
-        fee = subscription.next_plan.monthly_price if subscription.next_plan_id else subscription.price
+        fee = (
+            subscription.next_plan.monthly_price
+            if subscription.next_plan_id
+            else subscription.price
+        )
         if not fee:
             continue  # nothing to renew: the default plan has no fee
         if _remind(

@@ -472,10 +472,17 @@ class PayoutTests(WalletBase):
 
         self.assertEqual(services.balance(self.joy)["available"], 10000)
 
-    def test_only_interpreters_can_ask_for_a_payout(self):
+    def test_a_deaf_user_can_ask_for_a_payout_but_only_of_money_they_have(self):
         self.client.force_authenticate(self.irene)
 
-        self.assertEqual(self.payout().status_code, 403)
+        self.assertEqual(
+            self.payout().status_code, 400
+        )  # nothing in the wallet to pay out
+
+    def test_other_people_cannot_ask_for_a_payout(self):
+        self.client.force_authenticate(None)
+
+        self.assertIn(self.payout().status_code, (401, 403))
 
     def test_the_smallest_amount_is_enforced(self):
         self.assertEqual(self.payout(amount=100).status_code, 400)

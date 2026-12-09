@@ -347,7 +347,9 @@ WALLET_MAX_TOPUP = env.int("WALLET_MAX_TOPUP", default=2000000)
 # set on the server: while the TIN is the placeholder or any bank detail is empty, invoice PDFs carry a
 # "DRAFT" watermark and the admin Billing page shows a warning (apps/billing/company.py).
 SIGNCONNECT_COMPANY_NAME = env("SIGNCONNECT_COMPANY_NAME", default="SignConnect")
-SIGNCONNECT_TIN = env("SIGNCONNECT_TIN", default="1000000000")  # placeholder, deliberately not a real TIN
+SIGNCONNECT_TIN = env(
+    "SIGNCONNECT_TIN", default="1000000000"
+)  # placeholder, deliberately not a real TIN
 SIGNCONNECT_ADDRESS = env("SIGNCONNECT_ADDRESS", default="Kampala, Uganda")
 # Printed on invoices; placeholders (see apps/billing/company.py) until set.
 SIGNCONNECT_BILLING_EMAIL = env("SIGNCONNECT_BILLING_EMAIL", default="")
@@ -374,7 +376,9 @@ BILLING_MAX_SESSION_MINUTES = env.int("BILLING_MAX_SESSION_MINUTES", default=480
 # each, so no minute is ever paid or charged twice.
 INTERPRETER_RATE_PER_MINUTE = env.int("INTERPRETER_RATE_PER_MINUTE", default=300)
 # The most booked time one interpreter can be given on one day (8 hours).
-INTERPRETER_MAX_MINUTES_PER_DAY = env.int("INTERPRETER_MAX_MINUTES_PER_DAY", default=480)
+INTERPRETER_MAX_MINUTES_PER_DAY = env.int(
+    "INTERPRETER_MAX_MINUTES_PER_DAY", default=480
+)
 # The admins (and staff) are told when this many included minutes are left, and this many days before the
 # plan renews.
 BILLING_LOW_MINUTES_WARNING = env.int("BILLING_LOW_MINUTES_WARNING", default=50)
@@ -382,12 +386,17 @@ BILLING_RENEWAL_REMINDER_DAYS = env.int("BILLING_RENEWAL_REMINDER_DAYS", default
 # An invoice this many days past its due date pauses normal calls until it is paid...
 BILLING_OVERDUE_GRACE_DAYS = env.int("BILLING_OVERDUE_GRACE_DAYS", default=14)
 # ...and only this many emergency calls can be made until then (the client's concern: misuse).
-BILLING_EMERGENCY_CALLS_WHILE_BLOCKED = env.int("BILLING_EMERGENCY_CALLS_WHILE_BLOCKED", default=2)
+BILLING_EMERGENCY_CALLS_WHILE_BLOCKED = env.int(
+    "BILLING_EMERGENCY_CALLS_WHILE_BLOCKED", default=2
+)
 # Institutions without a plan (every approved one is put on the default plan, so normally none).
 BILLING_REQUIRE_PLAN = env.bool("BILLING_REQUIRE_PLAN", default=False)
 # --- Deaf users' own sessions (apps/billing/deaf_pricing.py) ---
 # Every paid minute at the Starter plan's price per minute; no monthly packages for Deaf users. Every Deaf
 # user first gets BILLING_TRIAL_CALLS free trial calls of BILLING_TRIAL_CALL_MINUTES each.
-# How a Deaf user's session is collected when it ends: "" (off, the charge waits), "fake" (testing only,
-# no money moves) or later "flutterwave". Interpreters are only credited once the money is collected.
-SESSION_PAYMENT_PROVIDER = env("SESSION_PAYMENT_PROVIDER", default="")
+# A Deaf user pays from their in-app wallet when a call ends (the money is taken from the wallet, never
+# from a phone). They need this many minutes at the Starter price in the wallet to start a call.
+WALLET_MIN_START_MINUTES = env.int("WALLET_MIN_START_MINUTES", default=15)
+# Who takes the money when a Deaf user tops up: "flutterwave" (default) or "fake" (testing only: no money
+# moves; never use it for real users).
+WALLET_PROVIDER = env("WALLET_PROVIDER", default="flutterwave")

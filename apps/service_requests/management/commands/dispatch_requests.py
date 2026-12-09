@@ -19,9 +19,10 @@ class Command(BaseCommand):
         # paused calls and renewal reminders.
         billing_counts = billing.sweep()
         self.stdout.write(
-            "expired={expired} offered={offered} failed={failed} "
+            "expired={expired} offered={offered} failed={failed} wallet_ended={wallet_ended} "
             "scheduled_offered={scheduled_offered} reminders_sent={reminders_sent} no_shows={no_shows}".format(
                 **result
             )
-            + " billing: " + " ".join(f"{key}={value}" for key, value in billing_counts.items())
+            + " billing: "
+            + " ".join(f"{key}={value}" for key, value in billing_counts.items())
         )

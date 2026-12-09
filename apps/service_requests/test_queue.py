@@ -97,11 +97,17 @@ class OfferExpiryTests(APITestCase):
         fresh = new_request()
 
         self.assertEqual(fresh.status, ServiceRequest.Status.OFFERED)
-        self.assertTrue(fresh.offers.filter(interpreter=only, outcome=RequestOffer.Outcome.PENDING).exists())
+        self.assertTrue(
+            fresh.offers.filter(
+                interpreter=only, outcome=RequestOffer.Outcome.PENDING
+            ).exists()
+        )
         abandoned.refresh_from_db()
         self.assertEqual(abandoned.status, ServiceRequest.Status.PENDING)
 
-    def test_an_expired_offer_does_not_stop_the_interpreter_being_offered_other_requests(self):
+    def test_an_expired_offer_does_not_stop_the_interpreter_being_offered_other_requests(
+        self,
+    ):
         only = make_interpreter()
         first = new_request()
         let_offer_run_out(first)
@@ -110,7 +116,11 @@ class OfferExpiryTests(APITestCase):
         second = new_request()
 
         self.assertEqual(second.status, ServiceRequest.Status.OFFERED)
-        self.assertTrue(second.offers.filter(interpreter=only, outcome=RequestOffer.Outcome.PENDING).exists())
+        self.assertTrue(
+            second.offers.filter(
+                interpreter=only, outcome=RequestOffer.Outcome.PENDING
+            ).exists()
+        )
 
     def test_an_interpreter_looking_at_their_offers_does_not_see_an_expired_one(self):
         interpreter = make_interpreter()
@@ -241,7 +251,9 @@ class DispatchTests(APITestCase):
             self.assertEqual(request.offers.get().interpreter, interpreter)
 
     def test_a_sweep_reports_what_it_did(self):
-        failing = new_request()  # nobody free yet, so it is waiting and runs out of time
+        failing = (
+            new_request()
+        )  # nobody free yet, so it is waiting and runs out of time
         make_overdue(failing)
         interpreter = make_interpreter()
         first = new_request()  # offered to the interpreter, who never answers
@@ -249,7 +261,9 @@ class DispatchTests(APITestCase):
 
         result = sweep()
 
-        self.assertEqual(result, {"expired": 1, "failed": 1, "offered": 0})
+        self.assertEqual(
+            result, {"expired": 1, "failed": 1, "offered": 0, "wallet_ended": 0}
+        )
         first.refresh_from_db()
         failing.refresh_from_db()
         self.assertEqual(failing.status, ServiceRequest.Status.FAILED)

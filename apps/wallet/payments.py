@@ -75,7 +75,9 @@ def _billing_status(charge):
     Status = SessionCharge.PaymentStatus
     if charge.payment_status == Status.NOT_REQUIRED:
         return "free", 0
-    return {Status.PAID: "successful", Status.FAILED: "failed"}.get(charge.payment_status, "pending"), charge.amount_due
+    return {Status.PAID: "successful", Status.FAILED: "failed"}.get(
+        charge.payment_status, "pending"
+    ), charge.amount_due
 
 
 def _row(session, entries):
@@ -121,6 +123,7 @@ def _row(session, entries):
         "provider": billed.payment_network if billed is not None else _provider(charge),
         "amount": amount,
         "status": status,
+        "free_minutes": billed.free_minutes if billed is not None else 0,
     }
 
 

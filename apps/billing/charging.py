@@ -3,10 +3,10 @@
 Whoever started the call pays:
 - staff or an administrator of an institution (the request carries the institution, including sessions
   they booked): the session counts against the institution's plan. The Deaf client with them never pays.
-- a Deaf user, for themselves from their own dashboard: every minute at the Starter price after their free
-  trial calls (deaf_pricing.price), collected from their mobile money number (collection.py). The
-  interpreter is credited once the money is collected, or at once when there is nothing to collect (a short
-  free trial call).
+- a Deaf user, for themselves from their own dashboard: every minute (rounded up) at the Starter price after
+  their free trial calls (deaf_pricing.price), taken from their in-app wallet when the call ends. A call is
+  ended when the wallet can no longer pay for the next minute (end_calls_out_of_money). The interpreter is
+  always credited in full; if the wallet came up short the platform covers the rest.
 
 For an institution session:
 - minutes: the duration the Sessions pages show (interpreter accepted -> call ended, nearest minute,
@@ -21,8 +21,11 @@ For an institution session:
 """
 
 import logging
+import math
+from datetime import timedelta
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Sum
 from django.utils import timezone
@@ -30,7 +33,7 @@ from django.utils import timezone
 from apps.service_requests.models import ServiceRequest
 from apps.service_requests.serializers import session_duration_minutes
 
-from . import collection, deaf_pricing
+from . import deaf_pricing
 from .models import SessionCharge, Subscription
 from .services import current_subscription, default_plan, trial_calls_used
 
@@ -90,20 +93,29 @@ def charge_session(service_request, *, pay_interpreter=True, now=None):
     from apps.institutions.models import InstitutionProfile
 
     now = now or timezone.now()
-    if service_request.status != ServiceRequest.Status.COMPLETED or service_request.assigned_at is None:
+    if (
+        service_request.status != ServiceRequest.Status.COMPLETED
+        or service_request.assigned_at is None
+    ):
         return None
     existing = SessionCharge.objects.filter(service_request=service_request).first()
     if existing:
         return existing
     if not service_request.institution_id:
-        return _charge_deaf_user(service_request, now)  # a Deaf user's own session: they pay
+        return _charge_deaf_user(
+            service_request, now
+        )  # a Deaf user's own session: they pay
 
     minutes = session_minutes(service_request)
-    interpreter = service_request.interpreter.user if service_request.interpreter_id else None
+    interpreter = (
+        service_request.interpreter.user if service_request.interpreter_id else None
+    )
     try:
         with transaction.atomic():
             # One institution at a time, so two calls ending together cannot both be its last trial call.
-            institution = InstitutionProfile.objects.select_for_update().get(pk=service_request.institution_id)
+            institution = InstitutionProfile.objects.select_for_update().get(
+                pk=service_request.institution_id
+            )
             trial = trial_calls_used(institution) < settings.BILLING_TRIAL_CALLS
             free = min(minutes, settings.BILLING_TRIAL_CALL_MINUTES) if trial else 0
             rate = _plan_rate(institution)
@@ -132,23 +144,89 @@ def charge_session(service_request, *, pay_interpreter=True, now=None):
     return charge
 
 
-def _charge_deaf_user(service_request, now):
-    """Price a Deaf user's own session at the Starter rate, record it once, then try to collect it."""
+def deaf_minutes(service_request, now=None):
+    """What a Deaf user's call counts for: interpreter accepted -> call ended, rounded UP to the next
+    minute, at least 1, never more than BILLING_MAX_SESSION_MINUTES. 0 if it never started."""
+    if service_request.assigned_at is None:
+        return 0
+    ended = service_request.ended_at or now or timezone.now()
+    seconds = max(
+        0, round((ended - service_request.assigned_at).total_seconds())
+    )  # whole seconds
+    return min(max(1, math.ceil(seconds / 60)), settings.BILLING_MAX_SESSION_MINUTES)
+
+
+def call_limit_minutes(service_request, available):
+    """The longest a Deaf user's call can run on what is in their wallet: the free trial minutes (if this is
+    one of their trial calls) plus the minutes the balance pays for."""
     user = service_request.requester
-    interpreter = service_request.interpreter.user if service_request.interpreter_id else None
-    minutes = session_minutes(service_request)
-    ended_at = service_request.ended_at or now
+    free = (
+        settings.BILLING_TRIAL_CALL_MINUTES
+        if deaf_pricing.trial_calls_left(user) > 0
+        else 0
+    )
+    rate = deaf_pricing.rate_per_minute()
+    paid = max(0, available) // rate if rate else settings.BILLING_MAX_SESSION_MINUTES
+    return min(free + paid, settings.BILLING_MAX_SESSION_MINUTES)
+
+
+def end_calls_out_of_money(now=None):
+    """End every running Deaf-user call whose wallet can no longer pay for the next minute. Run by the
+    request sweep (about once a minute), so a call can run on for up to a minute past the limit; the platform
+    covers that (see _charge_deaf_user). Emergencies are never cut off."""
+    from apps.service_requests.services import end_session
+    from apps.wallet import services as wallet
+
+    now = now or timezone.now()
+    running = ServiceRequest.objects.filter(
+        status=ServiceRequest.Status.ASSIGNED,
+        institution__isnull=True,
+        assigned_at__isnull=False,
+    ).exclude(priority=ServiceRequest.Priority.EMERGENCY)
+    ended = 0
+    for service_request in running.select_related("requester"):
+        limit = call_limit_minutes(
+            service_request, wallet.balance(service_request.requester)["available"]
+        )
+        if now >= service_request.assigned_at + timedelta(minutes=limit):
+            try:
+                end_session(service_request)
+                ended += 1
+            except Exception:  # noqa: BLE001 (one call failing to end must not stop the others)
+                logger.exception(
+                    "Could not end call %s when its wallet ran out", service_request.pk
+                )
+    return ended
+
+
+def _charge_deaf_user(service_request, now):
+    """A Deaf user's call has ended: price it, take the money from their wallet, credit the interpreter.
+
+    The wallet is locked while this happens, so two calls ending at once cannot spend the same money. What
+    is taken is never more than the balance (the wallet never goes below 0); if the call ran past what the
+    wallet could pay, the platform covers the rest, and the interpreter is still credited in full.
+    """
+    from apps.wallet import services as wallet
+    from apps.wallet.models import WalletEntry
+
+    user = service_request.requester
+    interpreter = (
+        service_request.interpreter.user if service_request.interpreter_id else None
+    )
+    minutes = deaf_minutes(service_request, now)
     Status = SessionCharge.PaymentStatus
     try:
         with transaction.atomic():
-            # One session at a time per person, so two calls ending together cannot both be the last trial call.
-            type(user).objects.select_for_update().filter(pk=user.pk).first()
+            # One person at a time, so two calls ending together cannot both be the last trial call or
+            # spend the same money.
+            get_user_model().objects.select_for_update().get(pk=user.pk)
             p = deaf_pricing.price(user, minutes)
+            taken = min(p.amount_due, max(0, wallet.balance(user)["available"]))
             charge = SessionCharge.objects.create(
                 service_request=service_request,
                 payer=SessionCharge.Payer.DEAF_USER,
                 deaf_user=user,
-                ended_at=ended_at,
+                ended_at=service_request.ended_at or now,
                 minutes=minutes,
                 emergency=service_request.priority == ServiceRequest.Priority.EMERGENCY,
                 trial=p.trial,
@@ -163,56 +241,30 @@ def _charge_deaf_user(service_request, now):
                 session_value=p.amount_due,
                 platform_fee=p.platform_fee,
                 free_cost=p.free_cost,
-                amount_due=p.amount_due,
-                payment_status=Status.PENDING if p.amount_due else Status.NOT_REQUIRED,
+                amount_due=taken,
+                payment_status=Status.PAID if taken else Status.NOT_REQUIRED,
+                payment_message=(
+                    f"Short by UGX {p.amount_due - taken:,}, covered by the platform"
+                    if taken < p.amount_due
+                    else ""
+                ),
+                paid_at=now if taken else None,
             )
+            if taken:
+                WalletEntry.objects.create(
+                    user=user,
+                    kind=WalletEntry.Kind.SESSION_CHARGE,
+                    status=WalletEntry.Status.COMPLETED,
+                    amount=-taken,
+                    reference=f"charge-{service_request.pk}",
+                    description=f"Call: {minutes} min",
+                    service_request=service_request,
+                    completed_at=now,
+                )
+            if interpreter and charge.interpreter_earning:
+                _pay_interpreter(charge, now)
     except IntegrityError:
         return SessionCharge.objects.filter(service_request=service_request).first()
-    if not p.amount_due:
-        if interpreter and charge.interpreter_earning:
-            _pay_interpreter(charge, now)
-        return charge
-    return collect(charge, now=now)
-
-
-def collect(charge, *, now=None):
-    """Try to take what a Deaf user owes. Safe to call again: a paid charge is left alone. On success the
-    interpreter is credited. With no provider, no accepted number or a decline, the charge stays open
-    (pending or failed) and can be tried again."""
-    now = now or timezone.now()
-    Status = SessionCharge.PaymentStatus
-    if charge.payment_status not in (Status.PENDING, Status.FAILED):
-        return charge
-    provider = collection.get_provider()
-    method = charge.deaf_user.payment_methods.filter(is_selected=True).first()
-    if provider is None:
-        return charge  # collecting is switched off: it simply waits
-    if method is None or method.auto_charge_accepted_at is None:
-        charge.payment_status = Status.FAILED
-        charge.payment_message = "No payment number with automatic payment accepted"
-        charge.save(update_fields=["payment_status", "payment_message"])
-        return charge
-    charge.payment_reference = charge.payment_reference or f"session-{charge.service_request_id}"
-    charge.payment_network = method.network
-    result = provider.charge(
-        phone=method.phone_number,
-        network=method.network,
-        amount=charge.amount_due,
-        reference=f"{charge.payment_reference}-{timezone.now():%H%M%S%f}",
-    )
-    if not result.ok:
-        charge.payment_status = Status.FAILED
-        charge.payment_message = result.message[:200]
-        charge.save(update_fields=["payment_status", "payment_message", "payment_reference", "payment_network"])
-        return charge
-    with transaction.atomic():
-        charge.payment_status = Status.PAID
-        charge.payment_provider_ref = result.provider_ref
-        charge.payment_message = ""
-        charge.paid_at = now
-        charge.save()
-        if charge.interpreter_id and charge.interpreter_earning:
-            _pay_interpreter(charge, now)
     return charge
 
 
@@ -222,7 +274,9 @@ def charge_session_safely(service_request):
     try:
         charge = charge_session(ServiceRequest.objects.get(pk=service_request.pk))
     except Exception:  # noqa: BLE001 (logged; the session has already ended)
-        logger.exception("Could not record the charge for session %s", service_request.pk)
+        logger.exception(
+            "Could not record the charge for session %s", service_request.pk
+        )
         return
     if charge and charge.institution_id:
         from .limits import check_low_minutes_safely
@@ -244,7 +298,9 @@ def usage(institution, now=None, *, recent=50):
     if subscription is None:
         return None
     start, end = subscription.current_period_start, subscription.current_period_end
-    charges = SessionCharge.objects.filter(institution=institution, ended_at__gte=start, ended_at__lt=end)
+    charges = SessionCharge.objects.filter(
+        institution=institution, ended_at__gte=start, ended_at__lt=end
+    )
     used = charges.aggregate(total=Sum("units"))["total"] or 0
     included = subscription.minutes_per_month
     rate = subscription.rate_per_minute
@@ -261,7 +317,9 @@ def usage(institution, now=None, *, recent=50):
         .annotate(minutes=Sum("units"), sessions=Count("id"))
         .order_by("-minutes", "service_request__requester__full_name")
     )
-    sessions = charges.select_related("service_request__requester").order_by("-ended_at", "-id")[:recent]
+    sessions = charges.select_related("service_request__requester").order_by(
+        "-ended_at", "-id"
+    )[:recent]
     return {
         "plan": subscription.plan.name,
         "fee": subscription.price,
@@ -276,7 +334,8 @@ def usage(institution, now=None, *, recent=50):
         "percent": min(100, round(used * 100 / included)) if included else 0,
         "extra": extra,
         "extra_charge": extra * rate,
-        "low": bool(included) and max(0, included - used) <= settings.BILLING_LOW_MINUTES_WARNING,
+        "low": bool(included)
+        and max(0, included - used) <= settings.BILLING_LOW_MINUTES_WARNING,
         "long_calls": sum(1 for c in charges if c.multiplier > 1),
         "trial": {
             "calls_total": settings.BILLING_TRIAL_CALLS,
@@ -285,13 +344,21 @@ def usage(institution, now=None, *, recent=50):
             "minutes_per_call": settings.BILLING_TRIAL_CALL_MINUTES,
         },
         # Whether normal calls are paused now and why, and how many emergency calls are left.
-        "limited": {"code": problem.code, "message": problem.message} if problem else None,
-        "emergency_calls_left": emergency_calls_left(institution, now) if problem else None,
+        "limited": {"code": problem.code, "message": problem.message}
+        if problem
+        else None,
+        "emergency_calls_left": emergency_calls_left(institution, now)
+        if problem
+        else None,
         "by_staff": [
             {
                 "staff_id": row["service_request__requester_id"],
-                "name": row["service_request__requester__full_name"] or "Former staff member",
-                "department": row["service_request__requester__institution_staff__job_title"] or "",
+                "name": row["service_request__requester__full_name"]
+                or "Former staff member",
+                "department": row[
+                    "service_request__requester__institution_staff__job_title"
+                ]
+                or "",
                 "minutes": row["minutes"],
                 "sessions": row["sessions"],
             }
