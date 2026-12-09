@@ -111,6 +111,51 @@ class AdminDashboardTests(TestCase):
         data = self.client.get("/api/v1/dashboard/admin/").json()
         self.assertEqual(data["users_by_role"]["deaf_hoh"], 0)
 
+    def test_returns_interpreter_availability_counts(self):
+        available_user = make_user(User.Role.INTERPRETER, "0700000331")
+        InterpreterProfile.objects.create(
+            user=available_user,
+            verification_status=VerificationStatus.APPROVED,
+            is_available=True,
+        )
+
+        busy_user = make_user(User.Role.INTERPRETER, "0700000332")
+        busy_profile = InterpreterProfile.objects.create(
+            user=busy_user,
+            verification_status=VerificationStatus.APPROVED,
+            is_available=True,
+        )
+        requester = make_user(User.Role.DEAF_HOH, "0700000333")
+        request = ServiceRequest.objects.create(
+            requester=requester,
+            interpreter=busy_profile,
+            status=ServiceRequest.Status.ASSIGNED,
+        )
+        VideoSession.objects.create(
+            service_request=request,
+            status=VideoSession.Status.CONNECTED,
+        )
+
+        offline_user = make_user(User.Role.INTERPRETER, "0700000334")
+        InterpreterProfile.objects.create(
+            user=offline_user,
+            verification_status=VerificationStatus.APPROVED,
+            is_available=False,
+        )
+
+        data = self.client.get("/api/v1/dashboard/admin/").json()
+        self.assertEqual(
+            data["interpreter_availability"],
+            {"available": 1, "busy": 1, "offline": 1, "total": 3},
+        )
+        self.assertEqual(data["available_interpreters"], 1)
+        self.assertEqual(data["offline_interpreters"], 1)
+
+    def test_deactivated_users_are_not_counted(self):
+        make_user(User.Role.DEAF_HOH, "0700000330", is_active=False)
+        data = self.client.get("/api/v1/dashboard/admin/").json()
+        self.assertEqual(data["users_by_role"]["deaf_hoh"], 0)
+
 
 class SignInRecordedTests(TestCase):
     def setUp(self):
