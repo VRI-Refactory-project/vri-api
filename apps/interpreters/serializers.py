@@ -1,5 +1,5 @@
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -607,6 +607,7 @@ class ScheduledSessionSerializer(serializers.ModelSerializer):
             "interpreter_name",
             "confirmed_at",
             "can_join",
+            "wallet_message",
             "no_show",
             "can_change",
             "change_deadline",
@@ -638,6 +639,21 @@ class ScheduledSessionSerializer(serializers.ModelSerializer):
 
     def get_can_join(self, obj) -> bool:
         return scheduling.join_window_open(obj)
+
+    wallet_message = serializers.SerializerMethodField(
+        help_text="Set when the booker's wallet is too low for the call, so the app can ask for a top-up. "
+        "Only filled in for a confirmed booking that starts within the next 24 hours."
+    )
+
+    def get_wallet_message(self, obj) -> str | None:
+        if obj.status != obj.Status.CONFIRMED or obj.service_request_id is not None:
+            return None
+        if (
+            obj.starts_at - timezone.now() > timedelta(hours=24)
+            or obj.ends_at < timezone.now()
+        ):
+            return None
+        return scheduling.wallet_shortfall(obj)
 
     can_change = serializers.SerializerMethodField(
         help_text="True while the booker can still cancel or move it (before change_deadline). V2-051."
@@ -692,7 +708,9 @@ class ScheduledSessionSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {"time": "That time has already passed."}
                 )
-                raise serializers.ValidationError({"time": "That time has already passed."})
+                raise serializers.ValidationError(
+                    {"time": "That time has already passed."}
+                )
             request = self.context.get("request")
             if self.instance is None and request is not None and data.get("duration"):
                 try:
