@@ -58,6 +58,34 @@ NO_SHOW_AFTER = timedelta(minutes=10)
 class BookingNotAvailable(Exception):
     """The booking cannot be answered or changed any more. The message is safe to show the user."""
 
+    code = ""
+
+
+class WalletTooLow(BookingNotAvailable):
+    """The person who booked has not got enough money in their wallet for the call. The call stays closed until
+    they add money; nothing else about the booking changes."""
+
+    code = "wallet_too_low"
+
+
+def wallet_shortfall(session):
+    """Why this booking cannot be opened for lack of money, in words, or None when it can.
+
+    Only a Deaf user paying from their own wallet is checked. A booking made for an institution is billed to
+    the institution (its own plan rules apply), and a free trial call needs no money.
+    """
+    if session.institution_id is not None:
+        return None
+    from apps.billing.limits import BillingBlocked, ensure_wallet_covers_a_call
+
+    try:
+        ensure_wallet_covers_a_call(
+            session.deaf_user, emergency=False, minutes=session.duration
+        )
+    except BillingBlocked as blocked:
+        return blocked.message
+    return None
+
 
 def attention_after_hours():
     return getattr(settings, "SCHEDULED_ATTENTION_HOURS", 6)
@@ -90,7 +118,11 @@ def change_deadline(session):
 def can_change(session, now=None):
     """True while the booker may still cancel or move it: not cancelled, and before the deadline."""
     now = now or timezone.now()
-    return session.status != Status.CANCELLED and now < change_deadline(session) and now < session.starts_at
+    return (
+        session.status != Status.CANCELLED
+        and now < change_deadline(session)
+        and now < session.starts_at
+    )
 
 
 def change_notice_hours():
@@ -155,7 +187,9 @@ def split_into_blocks(day, at, duration):
     while done < duration:
         minutes = min(size, duration - done)
         begins = timezone.localtime(start + timedelta(minutes=done))
-        blocks.append((begins.date(), begins.time().replace(second=0, microsecond=0), minutes))
+        blocks.append(
+            (begins.date(), begins.time().replace(second=0, microsecond=0), minutes)
+        )
         done += minutes
     return blocks
 
@@ -188,7 +222,9 @@ def _confirmed_around(session, profile):
 
 def booked_minutes_on(profile, day, *, exclude=None):
     """The interpreter's confirmed booked minutes on one day (by the day each session starts)."""
-    sessions = ScheduledSession.objects.filter(interpreter=profile, status=Status.CONFIRMED, date=day)
+    sessions = ScheduledSession.objects.filter(
+        interpreter=profile, status=Status.CONFIRMED, date=day
+    )
     if exclude is not None:
         sessions = sessions.exclude(pk=exclude.pk)
     return sum(sessions.values_list("duration", flat=True))
@@ -350,7 +386,9 @@ def accept_offer(session_id, profile, *, now=None):
         ):
             raise BookingNotAvailable("You already have a session at that time.")
         if over_daily_limit(profile, session):
-            raise BookingNotAvailable(f"You can take {_daily_limit_text()}, and this would go over it.")
+            raise BookingNotAvailable(
+                f"You can take {_daily_limit_text()}, and this would go over it."
+            )
         offer.outcome = Outcome.ACCEPTED
         offer.responded_at = now
         offer.save(update_fields=["outcome", "responded_at"])
@@ -469,6 +507,16 @@ def start_call(session_id, user, *, now=None):
             return call
         if call is not None or now > session.ends_at + JOIN_LATE:
             raise BookingNotAvailable("This session is over.")
+        # Booking is free of charge up front; the money is needed when the call opens. Until the booker adds
+        # it, the call stays closed for both people.
+        shortfall = wallet_shortfall(session)
+        if shortfall:
+            if is_booker:
+                raise WalletTooLow(shortfall)
+            raise WalletTooLow(
+                "The call cannot open yet: the person who booked still needs to add money to their wallet. "
+                "They have been reminded."
+            )
 
         call = ServiceRequest.objects.create(
             requester=session.deaf_user,
@@ -540,7 +588,9 @@ def cancel_booking(session_id, user, *, now=None):
     """
     now = now or timezone.now()
     with transaction.atomic():
-        session = ScheduledSession.objects.select_for_update(of=("self",)).get(pk=session_id)
+        session = ScheduledSession.objects.select_for_update(of=("self",)).get(
+            pk=session_id
+        )
         if session.deaf_user_id != user.pk:
             raise BookingNotAvailable("This is not your booking.")
         if session.booking_group is None:
@@ -688,7 +738,9 @@ def assign_session(session_id, profile, *, now=None):
                 "That interpreter already has a session at that time."
             )
         if over_daily_limit(profile, session):
-            raise BookingNotAvailable(f"An interpreter can take {_daily_limit_text()}; this would go over it.")
+            raise BookingNotAvailable(
+                f"An interpreter can take {_daily_limit_text()}; this would go over it."
+            )
         previous = session.interpreter
         offer, _ = ScheduledSessionOffer.objects.get_or_create(
             session=session, interpreter=profile, defaults={"offered_at": now}
@@ -760,6 +812,26 @@ def _reminder_text(name, session, for_booker):
     return title, f"{head}: {_label(session)} session {who}."
 
 
+def _remind_to_top_up(session):
+    """Tell the booker the call needs money in the wallet, when it does and the wallet is short. Returns 1 if
+    a reminder went out, else 0. Called once, with the "soon" reminder (about 15 minutes before the start)."""
+    shortfall = wallet_shortfall(session)
+    if not shortfall:
+        return 0
+    when = timezone.localtime(session.starts_at).strftime("%H:%M")
+    create_notification(
+        user=session.deaf_user,
+        title="Add money to your wallet",
+        body=(
+            f"Your session starts at {when}. {shortfall} "
+            "The call will not open until your wallet is topped up."
+        ),
+        category=Notification.Category.GENERAL,
+        data={"session_id": session.pk, "screen": "payments", "reminder": "top_up"},
+    )
+    return 1
+
+
 def send_due_reminders(*, now=None):
     """Remind both people about confirmed sessions that are coming up. Each reminder goes out once.
     Returns how many reminders were sent (each person counts)."""
@@ -821,6 +893,8 @@ def send_due_reminders(*, now=None):
                         },
                     )
                     sent += 1
+                if name == "soon":
+                    sent += _remind_to_top_up(session)
             if done != session.reminders_sent:
                 session.reminders_sent = done
                 session.save(update_fields=["reminders_sent", "updated_at"])

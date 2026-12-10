@@ -684,18 +684,28 @@ class CreateScheduledSessionView(generics.CreateAPIView):
             try:
                 ensure_may_start(user_institution(self.request.user), emergency=False)
             except BillingBlocked as blocked:
-                raise PermissionDenied({"detail": blocked.message, "code": blocked.code}) from None
+                raise PermissionDenied(
+                    {"detail": blocked.message, "code": blocked.code}
+                ) from None
             # A long booking becomes blocks of at most 2 hours, each its own session with its own interpreter.
-            blocks = scheduling.split_into_blocks(data["date"], data["time"], data["duration"])
+            blocks = scheduling.split_into_blocks(
+                data["date"], data["time"], data["duration"]
+            )
             group = uuid.uuid4() if len(blocks) > 1 else None
             institution = user_institution(self.request.user)
             sessions = []
             for number, (day, at, minutes) in enumerate(blocks, start=1):
                 extra = {"date": day, "time": at, "duration": minutes}
                 if group:
-                    extra.update(booking_group=group, block_number=number, block_count=len(blocks))
+                    extra.update(
+                        booking_group=group,
+                        block_number=number,
+                        block_count=len(blocks),
+                    )
                 if number == 1:
-                    session = serializer.save(deaf_user=self.request.user, institution=institution, **extra)
+                    session = serializer.save(
+                        deaf_user=self.request.user, institution=institution, **extra
+                    )
                 else:
                     session = ScheduledSession.objects.create(
                         deaf_user=self.request.user,
@@ -871,7 +881,10 @@ class RescheduleSerializer(serializers.Serializer):
     date = serializers.DateField()
     time = serializers.TimeField()
     duration = serializers.IntegerField(
-        required=False, min_value=15, max_value=480, help_text="Minutes. Leave out to keep the current length."
+        required=False,
+        min_value=15,
+        max_value=480,
+        help_text="Minutes. Leave out to keep the current length.",
     )
 
 
@@ -936,7 +949,10 @@ class StartBookedSessionCallView(APIView):
         try:
             call = scheduling.start_call(pk, request.user)
         except scheduling.BookingNotAvailable as error:
-            raise ValidationError({"detail": str(error)}) from None
+            body = {"detail": str(error)}
+            if error.code:
+                body["code"] = error.code
+            raise ValidationError(body) from None
         return Response({"request_id": call.pk})
 
 
