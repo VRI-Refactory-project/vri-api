@@ -562,7 +562,10 @@ def issue_invoice(institution, lines, *, subscription=None, period=(None, None),
             None,
             details={"invoice": invoice.number, "institution_id": institution.pk, "total": invoice.total},
         )
-    transaction.on_commit(lambda: _tell_invoice_issued(invoice))
+    # A one-off booking's invoice goes out in the one email that also carries the new account's sign-in
+    # (one_off.accept), so the organisation never gets an invoice email without the password.
+    if kind != Invoice.Kind.ONE_OFF:
+        transaction.on_commit(lambda: _tell_invoice_issued(invoice))
     return invoice
 
 

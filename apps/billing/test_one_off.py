@@ -124,6 +124,19 @@ class ReviewTests(OneOffBase):
         self.assertTrue(AuditLog.objects.filter(event=AuditLog.Event.ONE_OFF_ACCEPTED).exists())
         self.assertEqual(self.accept(booking).status_code, status.HTTP_400_BAD_REQUEST)  # once
 
+    def test_accepting_sends_one_email_with_the_invoice_and_the_password(self):
+        booking = self.booking()
+        mail.outbox.clear()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.accept(booking)
+        to_them = [m for m in mail.outbox if "ruth@legalaid.test" in m.to]
+        self.assertEqual([m.subject for m in to_them], ["Your SignConnect booking: account and invoice"])
+        booking.refresh_from_db()
+        body = to_them[0].body
+        self.assertIn(booking.invoice.number, body)
+        self.assertIn("temporary password", body)
+        self.assertIn(f"{booking.invoice.due_date:%d %b %Y}", body)
+
     def test_an_email_already_in_use_is_refused_and_nothing_is_made(self):
         booking = self.booking(email=self.admin.email)
         response = self.accept(booking)

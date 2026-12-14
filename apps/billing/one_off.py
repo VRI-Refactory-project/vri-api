@@ -189,9 +189,10 @@ def accept(booking, admin, *, request=None, now=None):
         booking.contact_name,
         "Your SignConnect booking: account and invoice",
         f"Hello {booking.contact_name},\n\nWe have accepted your request for an interpreter: {describe(booking)}.\n\n"
-        f"Please pay invoice {invoice.number} (UGX {invoice.total:,}) by bank transfer or Airtel Money, quoting "
-        "the invoice number. The payment details are on the invoice. The session is booked as soon as the "
-        "payment is recorded.\n\n"
+        f"Please pay invoice {invoice.number} (UGX {invoice.total:,}) by {invoice.due_date:%d %b %Y}, by bank "
+        "transfer or Airtel Money, quoting the invoice number as the payment reference. The payment details are "
+        "on the invoice, which you can download from Billing once you sign in. The session is booked as soon as "
+        "the payment is recorded.\n\n"
         f"We made you a SignConnect account for {booking.organisation_name}, to see the invoice and your "
         f"booking and to join the session. Sign in with your email ({booking.email}) and this temporary "
         f"password:\n\n    {password}\n\nYou will choose your own password when you first sign in.\n",
