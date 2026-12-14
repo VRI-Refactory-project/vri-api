@@ -4,7 +4,7 @@ from decimal import Decimal
 from unittest import mock
 
 from django.contrib.auth import get_user_model
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import TestCase
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -14,14 +14,12 @@ from apps.wallet import services
 from apps.wallet.models import WalletEntry
 from apps.wallet.providers import (
     Charge,
-    FlutterwaveProvider,
     ProviderError,
     ProviderNotConfigured,
     Verification,
 )
 
 User = get_user_model()
-HASH = "test-secret-hash"
 
 
 def make_user(phone, name, role="deaf_hoh"):
@@ -46,16 +44,15 @@ def entry(user, amount, status=WalletEntry.Status.COMPLETED, kind=None, ref=None
 
 
 class FakeProvider:
-    """Stands in for Flutterwave: nothing here touches the network."""
+    """Stands in for Pesapal: nothing here touches the network."""
 
-    name = "flutterwave"
+    name = "pesapal"
     is_configured = True
 
     def __init__(self):
         self.charge = Charge("pending", provider_ref="777")
         self.verification = Verification("pending")
         self.charged = []
-        self.genuine = True
         self.verify_error = None
 
     def ensure_ready(self):
@@ -69,9 +66,6 @@ class FakeProvider:
         if self.verify_error:
             raise self.verify_error
         return self.verification
-
-    def webhook_is_genuine(self, header_value):
-        return self.genuine and header_value == HASH
 
 
 class WalletBase(APITestCase):
@@ -101,14 +95,12 @@ class WalletBase(APITestCase):
         data.update(body)
         return self.client.post(reverse("wallet:payout-create"), data, format="json")
 
-    def webhook(self, reference, hash_value=HASH):
-        headers = {"HTTP_VERIF_HASH": hash_value} if hash_value else {}
+    def webhook(self, reference):
         self.client.force_authenticate(None)
         return self.client.post(
-            reverse("wallet:flutterwave-webhook"),
-            {"event": "charge.completed", "data": {"tx_ref": reference}},
+            reverse("wallet:pesapal-ipn"),
+            {"OrderMerchantReference": reference, "OrderTrackingId": "777"},
             format="json",
-            **headers,
         )
 
 
@@ -287,7 +279,7 @@ class SettleTests(WalletBase):
             reference=self.topup(amount=amount).data["reference"]
         )
 
-    def paid(self, amount=20000, currency="UGX", ref="FLW-1"):
+    def paid(self, amount=20000, currency="UGX", ref="PP-1"):
         self.provider.verification = Verification(
             "successful", Decimal(amount), currency, ref
         )
@@ -306,7 +298,7 @@ class SettleTests(WalletBase):
             services.balance(self.irene),
             {"available": 20000, "pending": 0, "earned": 20000},
         )
-        self.assertEqual(WalletEntry.objects.get().provider_ref, "FLW-1")
+        self.assertEqual(WalletEntry.objects.get().provider_ref, "PP-1")
 
     def test_checking_one_still_waiting_changes_nothing(self):
         started = self.start()
@@ -400,28 +392,13 @@ class WebhookTests(WalletBase):
 
         self.assertEqual(services.balance(self.irene)["available"], 20000)
 
-    def test_a_wrong_or_missing_hash_is_refused_and_nothing_happens(self):
-        self.provider.verification = Verification(
-            "successful", Decimal(20000), "UGX", "9"
-        )
-
-        self.assertEqual(
-            self.webhook(self.reference, hash_value="wrong").status_code, 401
-        )
-        self.assertEqual(self.webhook(self.reference, hash_value=None).status_code, 401)
-        self.assertEqual(services.balance(self.irene)["available"], 0)
-
     def test_we_check_with_the_provider_not_the_webhook_body(self):
         # The body claims success, but the provider says it is still waiting.
         self.client.force_authenticate(None)
         response = self.client.post(
-            reverse("wallet:flutterwave-webhook"),
-            {
-                "event": "charge.completed",
-                "data": {"tx_ref": self.reference, "status": "successful"},
-            },
+            reverse("wallet:pesapal-ipn"),
+            {"OrderMerchantReference": self.reference, "status_code": 1},
             format="json",
-            HTTP_VERIF_HASH=HASH,
         )
 
         self.assertEqual(response.status_code, 200)
@@ -433,16 +410,13 @@ class WebhookTests(WalletBase):
     def test_a_provider_outage_asks_for_a_retry(self):
         self.provider.verify_error = ProviderError("down")
 
-        self.assertEqual(self.webhook(self.reference).status_code, 502)
+        self.assertEqual(self.webhook(self.reference).data["status"], 500)
 
     def test_garbage_bodies_are_harmless(self):
         self.client.force_authenticate(None)
-        for body in ([], {"data": "x"}, {"data": {}}):
+        for body in ([], {"data": "x"}, {}):
             response = self.client.post(
-                reverse("wallet:flutterwave-webhook"),
-                body,
-                format="json",
-                HTTP_VERIF_HASH=HASH,
+                reverse("wallet:pesapal-ipn"), body, format="json"
             )
             self.assertEqual(response.status_code, 200)
 
@@ -529,141 +503,3 @@ class LedgerRuleTests(TestCase):
         user = make_user("+256700000507", "Zero Test")
         with self.assertRaises(IntegrityError), transaction.atomic():
             entry(user, 0, kind=WalletEntry.Kind.ADJUSTMENT)
-
-
-class FlutterwaveProviderTests(SimpleTestCase):
-    """The HTTP calls, with the network replaced."""
-
-    def provider(self, key="FLWSECK_TEST-abc"):
-        return FlutterwaveProvider(secret_key=key, base_url="https://example.test/v3")
-
-    def reply(self, body, status_code=200):
-        response = mock.Mock(status_code=status_code)
-        response.json.return_value = body
-        return response
-
-    def test_no_key_means_payments_are_off(self):
-        provider = self.provider(key="")
-
-        self.assertFalse(provider.is_configured)
-        with self.assertRaises(ProviderNotConfigured):
-            provider.ensure_ready()
-        with self.assertRaises(ProviderNotConfigured):
-            provider.verify("ref")
-
-    def test_the_charge_goes_to_the_uganda_mobile_money_endpoint_with_the_key(self):
-        with mock.patch(
-            "apps.wallet.providers.requests.request",
-            return_value=self.reply({"status": "success", "data": {"id": 123}}),
-        ) as call:
-            result = self.provider().charge_mobile_money(
-                "topup-1", 20000, "256772123456", "MTN", "a@b.co", "Irene"
-            )
-
-        method, url = call.call_args.args
-        self.assertEqual((method, url), ("POST", "https://example.test/v3/charges"))
-        self.assertEqual(
-            call.call_args.kwargs["params"], {"type": "mobile_money_uganda"}
-        )
-        self.assertEqual(
-            call.call_args.kwargs["headers"],
-            {"Authorization": "Bearer FLWSECK_TEST-abc"},
-        )
-        self.assertEqual(
-            call.call_args.kwargs["json"],
-            {
-                "tx_ref": "topup-1",
-                "amount": 20000,
-                "currency": "UGX",
-                "email": "a@b.co",
-                "phone_number": "256772123456",
-                "network": "MTN",
-                "fullname": "Irene",
-            },
-        )
-        self.assertEqual(result, Charge("pending", provider_ref="123"))
-
-    def test_a_refused_charge_carries_the_providers_message(self):
-        with mock.patch(
-            "apps.wallet.providers.requests.request",
-            return_value=self.reply(
-                {"status": "error", "message": "Invalid phone"}, 400
-            ),
-        ):
-            result = self.provider().charge_mobile_money(
-                "r", 1000, "1", "MTN", "a@b.co", "N"
-            )
-
-        self.assertEqual((result.status, result.message), ("failed", "Invalid phone"))
-
-    def test_verifying_reads_status_amount_and_currency(self):
-        body = {
-            "status": "success",
-            "data": {
-                "id": 5,
-                "status": "successful",
-                "amount": 20000,
-                "currency": "UGX",
-            },
-        }
-        with mock.patch(
-            "apps.wallet.providers.requests.request", return_value=self.reply(body)
-        ) as call:
-            result = self.provider().verify("topup-1")
-
-        self.assertEqual(call.call_args.kwargs["params"], {"tx_ref": "topup-1"})
-        self.assertEqual(result, Verification("successful", Decimal(20000), "UGX", "5"))
-
-    def test_an_unknown_payment_counts_as_still_waiting(self):
-        with mock.patch(
-            "apps.wallet.providers.requests.request",
-            return_value=self.reply(
-                {"status": "error", "message": "No transaction"}, 404
-            ),
-        ):
-            self.assertEqual(self.provider().verify("x").status, "pending")
-
-    def test_odd_statuses_are_treated_as_waiting_not_paid(self):
-        body = {
-            "status": "success",
-            "data": {"id": 5, "status": "weird", "amount": 1, "currency": "UGX"},
-        }
-        with mock.patch(
-            "apps.wallet.providers.requests.request", return_value=self.reply(body)
-        ):
-            self.assertEqual(self.provider().verify("x").status, "pending")
-
-    def test_network_trouble_and_bad_replies_become_provider_errors(self):
-        import requests
-
-        provider = self.provider()
-        with mock.patch(
-            "apps.wallet.providers.requests.request",
-            side_effect=requests.Timeout("slow"),
-        ):
-            with self.assertRaises(ProviderError):
-                provider.verify("x")
-        broken = mock.Mock(status_code=200)
-        broken.json.side_effect = ValueError("not json")
-        with mock.patch("apps.wallet.providers.requests.request", return_value=broken):
-            with self.assertRaises(ProviderError):
-                provider.verify("x")
-        with mock.patch(
-            "apps.wallet.providers.requests.request", return_value=self.reply([1])
-        ):
-            with self.assertRaises(ProviderError):
-                provider.verify("x")
-
-    @override_settings(FLUTTERWAVE_WEBHOOK_HASH=HASH)
-    def test_the_webhook_hash_must_match_exactly(self):
-        provider = self.provider()
-
-        self.assertTrue(provider.webhook_is_genuine(HASH))
-        self.assertFalse(provider.webhook_is_genuine("nope"))
-        self.assertFalse(provider.webhook_is_genuine(""))
-        self.assertFalse(provider.webhook_is_genuine(None))
-
-    @override_settings(FLUTTERWAVE_WEBHOOK_HASH="")
-    def test_with_no_hash_set_no_webhook_is_trusted(self):
-        self.assertFalse(self.provider().webhook_is_genuine(""))
-        self.assertFalse(self.provider().webhook_is_genuine("anything"))
