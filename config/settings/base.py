@@ -330,15 +330,18 @@ SPECTACULAR_SETTINGS = {
     "REDOC_DIST": "SIDECAR",
 }
 
-# --- Wallet and payments (Flutterwave, Uganda mobile money) ---
+# --- Wallet and payments (Pesapal, Uganda mobile money) ---
 # Leave the keys empty and payments stay switched off: the wallet answers "not available yet".
-# Use the sandbox (_TEST) keys until the client's business has passed Flutterwave's KYC.
-FLUTTERWAVE_SECRET_KEY = env("FLUTTERWAVE_SECRET_KEY", default="")
-FLUTTERWAVE_BASE_URL = env(
-    "FLUTTERWAVE_BASE_URL", default="https://api.flutterwave.com/v3"
+# Sandbox address by default; live is https://pay.pesapal.com/v3
+PESAPAL_CONSUMER_KEY = env("PESAPAL_CONSUMER_KEY", default="")
+PESAPAL_CONSUMER_SECRET = env("PESAPAL_CONSUMER_SECRET", default="")
+PESAPAL_BASE_URL = env(
+    "PESAPAL_BASE_URL", default="https://cybqa.pesapal.com/pesapalv3"
 )
-# The "secret hash" you type into Flutterwave's webhook settings; they send it back in `verif-hash`.
-FLUTTERWAVE_WEBHOOK_HASH = env("FLUTTERWAVE_WEBHOOK_HASH", default="")
+PESAPAL_IPN_ID = env("PESAPAL_IPN_ID", default="")
+PESAPAL_CALLBACK_URL = env(
+    "PESAPAL_CALLBACK_URL", default="http://localhost:5173/dashboard/deaf/payments"
+)
 # Whole UGX.
 WALLET_MIN_AMOUNT = env.int("WALLET_MIN_AMOUNT", default=1000)
 WALLET_MAX_TOPUP = env.int("WALLET_MAX_TOPUP", default=2000000)
@@ -406,6 +409,6 @@ BILLING_REQUIRE_PLAN = env.bool("BILLING_REQUIRE_PLAN", default=False)
 # A Deaf user pays from their in-app wallet when a call ends (the money is taken from the wallet, never
 # from a phone). They need this many minutes at the Starter price in the wallet to start a call.
 WALLET_MIN_START_MINUTES = env.int("WALLET_MIN_START_MINUTES", default=15)
-# Who takes the money when a Deaf user tops up: "flutterwave" (default) or "fake" (testing only: no money
+# Who takes the money when a Deaf user tops up: "pesapal" (default) or "fake" (testing only: no money
 # moves; never use it for real users).
-WALLET_PROVIDER = env("WALLET_PROVIDER", default="flutterwave")
+WALLET_PROVIDER = env("WALLET_PROVIDER", default="pesapal")
