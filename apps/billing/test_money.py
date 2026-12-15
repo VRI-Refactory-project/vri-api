@@ -222,10 +222,7 @@ class PoolTests(MoneyBase):
         money.set_opening_balance(BANK, 4_150_000, today, self.admin)
         money.set_opening_balance(AIRTEL, 1_350_000, today, self.admin)
         entry(self.joy, 2_060_000, kind=WalletEntry.Kind.SESSION_EARNING)
-        soon = entry(self.joy, 1_000_000, kind=WalletEntry.Kind.SESSION_EARNING, ref="earning-soon")
-        WalletEntry.objects.filter(pk=soon.pk).update(available_at=timezone.now() + timedelta(days=5))
-        entry(self.joy, 1_640_000, status=WalletEntry.Status.PENDING, kind=WalletEntry.Kind.SESSION_EARNING,
-              ref="earning-waiting")
+        entry(self.joy, 1_000_000, kind=WalletEntry.Kind.SESSION_EARNING, ref="earning-2")
         wallet.request_payout(self.joy, 500_000, "256771234567", "MTN")
         entry(make_user("0700000905", "Olive Deaf"), 620_000, kind=WalletEntry.Kind.TOPUP)
         self.invoice(2_350_000)
@@ -239,18 +236,21 @@ class PoolTests(MoneyBase):
         self.assertEqual(data["short_by"], 0)
         coming = data["coming_in"]
         self.assertEqual((coming["unpaid_invoices"], coming["unpaid_count"], coming["interpreters_share"]),
-                         (2_350_000, 1, 1_640_000))
+                         (2_350_000, 1, 0))  # not a month's invoice: no calls on it
         self.assertEqual(coming["invoices"][0]["amount"], 2_350_000)
         payouts = data["payouts"]
         self.assertEqual(
-            (payouts["waiting_count"], payouts["waiting_amount"], payouts["withdrawable_within_14_days"]),
-            (1, 500_000, 1_000_000),
+            (payouts["waiting_count"], payouts["waiting_amount"]),
+            (1, 500_000),
         )
-        self.assertEqual(payouts["due"], 1_500_000)
-        self.assertEqual(payouts["keeps_after"], 4_000_000)
-        self.assertEqual(payouts["move_to_airtel"], 150_000)  # 1.5M due, the Airtel account holds 1.35M
+        self.assertEqual(payouts["due"], 500_000)  # earnings are paid at once: only the withdrawals asked for
+        self.assertEqual(payouts["keeps_after"], 5_000_000)
+        self.assertEqual(payouts["move_to_airtel"], 0)  # 500k due, the Airtel account holds 1.35M
+        wallet.request_payout(self.joy, 1_000_000, "256771234567", "MTN")
+        bigger = money.pool()["payouts"]
+        self.assertEqual((bigger["due"], bigger["move_to_airtel"]), (1_500_000, 150_000))  # Airtel short by 150k
         joy = next(r for r in data["interpreters"] if r["name"] == "Joy Interpreter")
-        self.assertEqual((joy["available"], joy["pending"]), (1_560_000, 2_640_000))  # 2.06M less the 500k asked for
+        self.assertEqual((joy["available"], joy["pending"]), (2_560_000, 0))  # 3.06M earned, less the 500k asked for
         self.assertEqual(joy["paid_to"], "MTN MoMo ·· 4567")
 
     def test_this_months_money_in_and_out_and_how_the_balance_moved(self):

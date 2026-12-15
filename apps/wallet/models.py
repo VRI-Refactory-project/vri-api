@@ -65,8 +65,8 @@ class WalletEntry(models.Model):
     # A payout: what the bank or mobile money charged to send it. The person bears it: they receive
     # amount - transfer_charge.
     transfer_charge = models.PositiveBigIntegerField(default=0)
-    # A session earning can be withdrawn from this moment (INTERPRETER_EARNING_WAIT_DAYS after the call).
-    # Empty: at once.
+    # No longer set: earnings are available as soon as the session ends (the 14-day wait was removed on
+    # 2026-12-14, billing migration 0013). Kept so old rows and the wallet table stay unchanged.
     available_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:

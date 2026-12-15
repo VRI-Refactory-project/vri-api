@@ -238,7 +238,8 @@ def _interpreters(now, start, end):
 
 
 def _unpaid_invoices(now):
-    """Each unpaid invoice, with the interpreters' earnings waiting on it (those of the month it closes)."""
+    """Each unpaid invoice, with what the interpreters already earned from the calls it bills (those of the month
+    it closes): paid to them at once, so SignConnect is fronting it until the invoice is paid."""
     from apps.wallet.models import WalletEntry
 
     from .models import Invoice
@@ -254,7 +255,6 @@ def _unpaid_invoices(now):
             share = (
                 WalletEntry.objects.filter(
                     kind=WalletEntry.Kind.SESSION_EARNING,
-                    status=WalletEntry.Status.PENDING,
                     service_request__charge__institution=invoice.institution,
                     service_request__charge__ended_at__gte=window.window_start,
                     service_request__charge__ended_at__lt=window.window_end,
@@ -376,18 +376,8 @@ def pool(now=None, month=None):
     held_at_end = held_at_start + totals["money_in"] - totals["money_out"]
 
     waiting = WalletEntry.objects.filter(kind=WalletEntry.Kind.PAYOUT, status=WalletEntry.Status.PENDING)
-    soon = (
-        WalletEntry.objects.filter(
-            user__role=User.Role.INTERPRETER,
-            status=WalletEntry.Status.COMPLETED,
-            amount__gt=0,
-            available_at__gt=now,
-            available_at__lte=now + timedelta(days=14),
-        ).aggregate(total=Sum("amount"))["total"]
-        or 0
-    )
     waiting_amount = interpreters["waiting_payouts"] + deaf["waiting_payouts"]
-    due = waiting_amount + soon
+    due = waiting_amount
     airtel = held[MoneyAccount.AIRTEL]
     unpaid = _unpaid_invoices(now)
     opening = opening_balances()
@@ -423,7 +413,6 @@ def pool(now=None, month=None):
             "waiting_count": waiting.count(),
             "waiting_people": waiting.values("user").distinct().count(),
             "waiting_amount": waiting_amount,
-            "withdrawable_within_14_days": soon,
             "due": due,
             # After paying everything due, the accounts keep this (negative: they cannot cover it).
             "keeps_after": total_held - due,
@@ -437,12 +426,8 @@ def pool(now=None, month=None):
         "coming_in": {
             "unpaid_invoices": sum(r["amount"] for r in unpaid),
             "unpaid_count": len(unpaid),
-            "interpreters_share": (
-                WalletEntry.objects.filter(
-                    kind=WalletEntry.Kind.SESSION_EARNING, status=WalletEntry.Status.PENDING, amount__gt=0
-                ).aggregate(total=Sum("amount"))["total"]
-                or 0
-            ),
+            # Already paid to the interpreters for the calls these invoices bill (SignConnect is fronting it).
+            "interpreters_share": sum(r["interpreters_share"] for r in unpaid),
             "invoices": unpaid,
         },
         "interpreters": _interpreters(now, start, end),

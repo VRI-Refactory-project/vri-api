@@ -32,7 +32,6 @@ PRICING = dict(
     BILLING_TRIAL_CALL_MINUTES=10,
     BILLING_MAX_SESSION_MINUTES=480,
     INTERPRETER_RATE_PER_MINUTE=300,
-    INTERPRETER_EARNING_WAIT_DAYS=14,
     BILLING_LOW_MINUTES_WARNING=50,
     BILLING_RENEWAL_REMINDER_DAYS=7,
     BILLING_OVERDUE_GRACE_DAYS=14,
@@ -106,7 +105,7 @@ class WhoPaysTests(ChargingBase):
         self.assertEqual(charge.interpreter_earning, 20 * 300)  # a flat 300 a minute, whatever the plan
         entry = WalletEntry.objects.get(user=interpreter.user, service_request=request)
         self.assertEqual((entry.amount, entry.kind), (6000, WalletEntry.Kind.SESSION_EARNING))
-        self.assertEqual(entry.status, WalletEntry.Status.PENDING)  # until the institution pays for it
+        self.assertEqual(entry.status, WalletEntry.Status.COMPLETED)  # paid at once, before the institution pays
 
     def test_an_administrators_own_session_is_the_institutions_too(self):
         self.on_plan()
@@ -267,99 +266,87 @@ class DefaultPlanTests(ChargingBase):
         self.assertFalse(subscription.institution.invoices.exists())
 
 
-class EarningReleaseTests(ChargingBase):
-    """When an interpreter can withdraw an earning (approved 2026-12-08): institution calls wait for the
-    institution to pay, then 14 days after the call; the free trial minutes are available at once."""
+class EarningsTests(ChargingBase):
+    """Interpreters are paid after every session (decided 2026-12-14, on the technical facilitators' advice):
+    every earning is available the moment the session ends, also before the institution has paid."""
 
-    # use_up_trial(): five 1-minute trial calls, each free minute paid to the interpreter at once.
+    # use_up_trial(): five 1-minute trial calls, each free minute paid to the interpreter.
     TRIAL_PAY = 5 * 300
 
     def entry(self, request):
         return SessionCharge.objects.get(service_request=request).earning_entry
 
-    def close_month(self, subscription):
-        """The month ends: the sweep invoices it. Returns the closing invoice and when it was issued."""
-        later = subscription.current_period_end + timedelta(minutes=1)
-        services.sweep(now=later)
-        return subscription.institution.invoices.filter(issued_at=later).first(), later
-
-    def balance_on(self, user, moment):
-        with mock.patch("apps.wallet.services.timezone.now", return_value=moment):
-            return wallet.balance(user)
-
-    def test_an_institution_call_waits_for_the_institution_to_pay(self):
+    def test_an_institution_call_is_available_at_once_before_the_institution_pays(self):
         self.on_plan()
         self.use_up_trial()
         request, interpreter = self.session(self.staff, minutes=20)
         entry = self.entry(request)
-        self.assertEqual((entry.status, entry.amount), (WalletEntry.Status.PENDING, 6000))
-        ended_at = SessionCharge.objects.get(service_request=request).ended_at
-        self.assertEqual(entry.available_at, ended_at + timedelta(days=14))
+        self.assertEqual((entry.status, entry.amount, entry.available_at), (WalletEntry.Status.COMPLETED, 6000, None))
+        self.assertIsNotNone(entry.completed_at)
         money = wallet.balance(interpreter.user)
-        self.assertEqual((money["available"], money["pending"]), (self.TRIAL_PAY, 6000))
-        self.assertEqual(charging.release_earnings(), 0)  # the month is not even over
+        self.assertEqual((money["available"], money["pending"]), (self.TRIAL_PAY + 6000, 0))
+        self.assertFalse(self.institution.invoices.filter(status="paid").exists())
 
-    def test_paying_the_months_invoice_releases_it_and_it_is_withdrawable_14_days_after_the_call(self):
-        subscription = self.on_plan()
-        self.use_up_trial()
-        request, interpreter = self.session(self.staff, minutes=20)
-        invoice, later = self.close_month(subscription)
-        self.assertEqual(self.entry(request).status, WalletEntry.Status.PENDING)  # invoiced, not paid
-
-        services.mark_paid(invoice, "FT1", make_user(User.Role.ADMIN), now=later)
-        entry = self.entry(request)
-        self.assertEqual(entry.status, WalletEntry.Status.COMPLETED)
-        self.assertTrue(interpreter.user.notifications.filter(title="Institution payment received").exists())
-        soon = self.balance_on(interpreter.user, entry.available_at - timedelta(minutes=1))
-        self.assertEqual((soon["available"], soon["pending"]), (self.TRIAL_PAY, 6000))
-        ready = self.balance_on(interpreter.user, entry.available_at)
-        self.assertEqual((ready["available"], ready["pending"]), (self.TRIAL_PAY + 6000, 0))
-
-    def test_an_older_unpaid_invoice_holds_the_earnings_back(self):
-        subscription = self.on_plan()
-        self.use_up_trial()
-        older = services.issue_invoice(self.institution, [("Earlier minutes", 10, 400)])
-        request, _ = self.session(self.staff, minutes=20)
-        invoice, later = self.close_month(subscription)
-        admin = make_user(User.Role.ADMIN)
-        services.mark_paid(invoice, "FT1", admin, now=later)
-        self.assertEqual(self.entry(request).status, WalletEntry.Status.PENDING)
-        services.mark_paid(older, "FT2", admin, now=later)
-        self.assertEqual(self.entry(request).status, WalletEntry.Status.COMPLETED)
-
-    def test_a_month_within_the_included_minutes_is_released_when_it_closes(self):
-        """Standard's fee paid for the month; next month's fee being unpaid does not hold this month back."""
-        subscription = self.on_plan(self.standard)
-        self.use_up_trial()
-        request, _ = self.session(self.staff, minutes=20)
-        invoice, _ = self.close_month(subscription)
-        self.assertEqual(invoice.status, invoice.Status.ISSUED)  # next month's fee, not paid yet
-        self.assertEqual(self.entry(request).status, WalletEntry.Status.COMPLETED)
-
-    def test_the_free_trial_minutes_are_available_at_once_and_the_rest_waits(self):
+    def test_the_free_trial_minutes_and_the_rest_are_both_available_at_once(self):
         self.on_plan()
         request, interpreter = self.session(self.staff, minutes=25)
         charge = SessionCharge.objects.get(service_request=request)
         free, rest = charge.free_earning_entry, charge.earning_entry
-        self.assertEqual((free.status, free.amount, free.available_at), (WalletEntry.Status.COMPLETED, 3000, None))
-        self.assertEqual((rest.status, rest.amount), (WalletEntry.Status.PENDING, 15 * 300))
-        money = wallet.balance(interpreter.user)
-        self.assertEqual((money["available"], money["pending"]), (3000, 4500))
+        self.assertEqual((free.status, free.amount), (WalletEntry.Status.COMPLETED, 3000))
+        self.assertEqual((rest.status, rest.amount), (WalletEntry.Status.COMPLETED, 15 * 300))
+        self.assertEqual(wallet.balance(interpreter.user)["available"], 3000 + 4500)
 
-    def test_a_short_trial_call_is_all_available_at_once(self):
+    def test_the_interpreter_can_withdraw_straight_after_the_session(self):
         self.on_plan()
-        request, _ = self.session(self.staff, minutes=6)
-        charge = SessionCharge.objects.get(service_request=request)
-        self.assertIsNone(charge.earning_entry)
-        self.assertEqual(charge.free_earning_entry.status, WalletEntry.Status.COMPLETED)
-
-    def test_money_still_waiting_cannot_be_withdrawn(self):
-        subscription = self.on_plan()
         self.use_up_trial()
         _, interpreter = self.session(self.staff, minutes=20)
-        with self.assertRaises(wallet.InsufficientFunds):
-            wallet.request_payout(interpreter.user, self.TRIAL_PAY + 1000, "0772000000", "mtn")
-        invoice, later = self.close_month(subscription)
+        wallet.request_payout(interpreter.user, self.TRIAL_PAY + 6000, "0772000000", "mtn")
+        self.assertEqual(wallet.balance(interpreter.user)["available"], 0)
+
+    def test_recording_the_institutions_payment_does_not_touch_the_earnings(self):
+        subscription = self.on_plan()
+        self.use_up_trial()
+        request, interpreter = self.session(self.staff, minutes=20)
+        later = subscription.current_period_end + timedelta(minutes=1)
+        services.sweep(now=later)
+        invoice = self.institution.invoices.filter(issued_at=later).first()
+        before = wallet.balance(interpreter.user)
         services.mark_paid(invoice, "FT1", make_user(User.Role.ADMIN), now=later)
-        with self.assertRaises(wallet.InsufficientFunds):  # paid for, but not 14 days after the call yet
-            wallet.request_payout(interpreter.user, self.TRIAL_PAY + 1000, "0772000000", "mtn")
+        self.assertEqual(wallet.balance(interpreter.user), before)
+        self.assertFalse(interpreter.user.notifications.filter(title="Institution payment received").exists())
+
+    def test_the_pool_shows_what_signconnect_fronts_on_an_unpaid_invoice(self):
+        from . import money
+
+        subscription = self.on_plan()
+        self.use_up_trial()
+        self.session(self.staff, minutes=20)
+        later = subscription.current_period_end + timedelta(minutes=1)
+        services.sweep(now=later)
+        invoice = self.institution.invoices.get(issued_at=later)
+        row = next(r for r in money.pool(later)["coming_in"]["invoices"] if r["number"] == invoice.number)
+        self.assertEqual(row["interpreters_share"], 6000)  # the 20 minutes the interpreter was already paid
+
+    def test_the_release_step_frees_everything_held_under_the_old_rule_and_nothing_else(self):
+        import importlib
+
+        from django.apps import apps as django_apps
+
+        release = importlib.import_module("apps.billing.migrations.0013_release_held_earnings").release
+        user = self.interpreter.user
+        kind, Status = WalletEntry.Kind, WalletEntry.Status
+        waiting = WalletEntry.objects.create(user=user, kind=kind.SESSION_EARNING, status=Status.PENDING,
+                                             amount=6000, reference="old-1")
+        later = WalletEntry.objects.create(user=user, kind=kind.SESSION_EARNING, status=Status.COMPLETED,
+                                           amount=3000, reference="old-2",
+                                           available_at=timezone.now() + timedelta(days=9))
+        payout = WalletEntry.objects.create(user=user, kind=kind.PAYOUT, status=Status.PENDING, amount=-1000,
+                                            reference="payout-1")
+        release(django_apps, None)
+        for entry in (waiting, later, payout):
+            entry.refresh_from_db()
+        self.assertEqual((waiting.status, waiting.available_at), (Status.COMPLETED, None))
+        self.assertIsNotNone(waiting.completed_at)
+        self.assertEqual((later.status, later.available_at), (Status.COMPLETED, None))
+        self.assertEqual(payout.status, Status.PENDING)  # a withdrawal still waiting is left alone
+        self.assertEqual(wallet.balance(user)["available"], 6000 + 3000 - 1000)

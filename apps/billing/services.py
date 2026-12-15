@@ -665,9 +665,6 @@ def mark_paid(invoice, reference, user, *, amount_received=None, wht_amount=0, w
     )
     subject = f"Payment received for {invoice.number}"
     transaction.on_commit(lambda: _tell_institution(invoice.institution, subject, body))
-    from .charging import release_earnings
-
-    release_earnings(institution=invoice.institution, now=now)  # the interpreters' earnings it paid for
     from .one_off import invoice_paid as one_off_paid
 
     one_off_paid(invoice, now=now)  # a one-off booking's invoice: book the session (Card G)
@@ -735,8 +732,7 @@ def sweep(now=None):
     1. Every approved institution is on a plan (the default plan for a newly approved one).
     2. Months that have ended: one invoice (usage + the next month's fee) and the next month starts.
     3. Unpaid invoices past their due date become overdue (the institution is told).
-    4. Interpreters' earnings for months now paid for stop waiting (charging.release_earnings).
-    5. Reminders and pauses (limits.py): the plan renews in a week; an invoice so overdue that normal
+    4. Reminders and pauses (limits.py): the plan renews in a week; an invoice so overdue that normal
        calls are paused.
     """
     from .limits import alert_long_overdue, renewal_reminders
@@ -790,9 +786,6 @@ def sweep(now=None):
             )
             counts["overdue"] += 1
 
-    from .charging import release_earnings
-
-    counts["earnings_released"] = release_earnings(now=now)
     counts["calls_paused"] = alert_long_overdue(now)
     counts["renewal_reminders"] = renewal_reminders(now)
     return counts
