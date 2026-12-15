@@ -1,8 +1,9 @@
-"""Card G endpoints: the landing page's "Book an interpreter" form (no sign-in), and SignConnect administrators'
-review of the requests (one_off.py)."""
+"""Card G endpoints: the landing page's "Book an interpreter" form and the organisation's booking link (no
+sign-in for either), and SignConnect administrators' review of the requests (one_off.py)."""
 
 from datetime import datetime
 
+from django.conf import settings
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
@@ -14,6 +15,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.permissions import IsAdminRole
+from apps.realtime.ice import ice_servers
+from apps.service_requests.call_tokens import create_call_token, room_name
 from apps.wallet.serializers import phone_digits
 
 from . import one_off
@@ -63,6 +66,7 @@ class OneOffBookingSerializer(serializers.ModelSerializer):
     invoice_number = serializers.CharField(source="invoice.number", default="", read_only=True)
     invoice_status = serializers.CharField(source="invoice.status", default="", read_only=True)
     reviewed_by_name = serializers.CharField(source="reviewed_by.full_name", default="", read_only=True)
+    link = serializers.SerializerMethodField()
 
     class Meta:
         model = OneOffBooking
@@ -86,6 +90,7 @@ class OneOffBookingSerializer(serializers.ModelSerializer):
             "decline_reason",
             "invoice_number",
             "invoice_status",
+            "link",
             "reviewed_by_name",
             "reviewed_at",
             "confirmed_at",
@@ -94,6 +99,10 @@ class OneOffBookingSerializer(serializers.ModelSerializer):
 
     def get_description(self, booking):
         return one_off.describe(booking)
+
+    def get_link(self, booking):
+        """The organisation's booking page, so an administrator can send it again."""
+        return one_off.booking_link(booking) if booking.access_code else ""
 
 
 class OneOffRateView(APIView):
@@ -155,7 +164,7 @@ class DeclineSerializer(serializers.Serializer):
 class AdminOneOffAcceptView(APIView):
     permission_classes = [IsAdminRole]
 
-    @extend_schema(tags=["Billing admin"], summary="Accept: make the account and send the invoice",
+    @extend_schema(tags=["Billing admin"], summary="Accept: book the session and email the invoice and the link",
                    request=None, responses={200: OneOffBookingSerializer})
     def post(self, request, pk):
         booking = get_object_or_404(OneOffBooking, pk=pk)
@@ -180,3 +189,56 @@ class AdminOneOffDeclineView(APIView):
         except one_off.OneOffError as error:
             raise ValidationError({"detail": str(error)}) from None
         return Response(OneOffBookingSerializer(booking).data)
+
+
+# --- the organisation's booking link (no sign-in: the code in the link is the key) ------------------------------
+
+LINK_STATUS = {"unpaid": 402, "closed": 410, "ended": 410}
+
+
+def _booking_for(code):
+    return get_object_or_404(
+        OneOffBooking.objects.select_related("invoice", "institution__user"),
+        access_code=code,
+        status__in=(OneOffBooking.Status.ACCEPTED, OneOffBooking.Status.CONFIRMED),
+    )
+
+
+class OneOffLinkView(APIView):
+    """GET /api/v1/billing/one-off/booking/<code>/ : the booking page asks this every few seconds."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    @extend_schema(tags=TAGS, summary="The organisation's booking (from its link)",
+                   responses={200: OpenApiTypes.OBJECT})
+    def get(self, request, code):
+        return Response(one_off.link_status(_booking_for(code)))
+
+
+class OneOffJoinView(APIView):
+    """POST /api/v1/billing/one-off/booking/<code>/join/ : open (or join) the call, as the organisation.
+
+    402 unpaid, 409 not open yet / no interpreter yet, 410 over."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    @extend_schema(tags=TAGS, summary="Join the booked call (from the link)", request=None,
+                   responses={200: OpenApiTypes.OBJECT})
+    def post(self, request, code):
+        booking = _booking_for(code)
+        try:
+            call, user = one_off.join(booking)
+        except one_off.LinkError as error:
+            code = LINK_STATUS.get(error.code, status.HTTP_409_CONFLICT)
+            return Response({"detail": str(error), "code": error.code}, status=code)
+        return Response(
+            {
+                "token": create_call_token(call, user),
+                "url": settings.LIVEKIT_URL,
+                "room": room_name(call),
+                "ice_servers": ice_servers(),
+                "name": booking.organisation_name,
+            }
+        )

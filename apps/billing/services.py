@@ -139,13 +139,17 @@ def _tell_institution(institution, subject, body, *, button_label="Open Billing"
     """
     paragraphs = [part.strip() for part in body.split("\n\n") if part.strip()]
     summary = paragraphs[1] if len(paragraphs) > 1 else paragraphs[0]  # skip the "Hello," line
+    from .one_off import is_one_off_institution
+
     for user in _admins(institution):
         create_notification(user=user, title=subject, body=summary, data={"screen": "billing"})
     to = billing_email(institution)
     if not to:
         return
+    # An organisation that booked once has no sign-in, so no button to a Billing page it cannot open.
+    button = None if is_one_off_institution(institution) else (button_label, _billing_page())
     try:
-        html = branded_html(body, icon="invoice", button=(button_label, _billing_page()))
+        html = branded_html(body, icon="invoice", button=button)
         send_branded_email(subject, body, html, to, institution.organisation_name, log=logger)
     except Exception:  # email down, bad address, ...
         logger.exception("billing_email_failed institution=%s subject=%s", institution.pk, subject)
@@ -664,7 +668,8 @@ def mark_paid(invoice, reference, user, *, amount_received=None, wht_amount=0, w
         f"{more}\n\nThis email is your receipt.\n"
     )
     subject = f"Payment received for {invoice.number}"
-    transaction.on_commit(lambda: _tell_institution(invoice.institution, subject, body))
+    if invoice.kind != Invoice.Kind.ONE_OFF:  # a one-off booking's receipt comes with its link (one_off.py)
+        transaction.on_commit(lambda: _tell_institution(invoice.institution, subject, body))
     from .one_off import invoice_paid as one_off_paid
 
     one_off_paid(invoice, now=now)  # a one-off booking's invoice: book the session (Card G)
@@ -773,6 +778,11 @@ def sweep(now=None):
                 sub.status = Status.PAST_DUE
                 sub.save(update_fields=["status"])
             body = (
+                f"Hello,\n\nInvoice {invoice.number} ({ugx(invoice.total)}) was due on "
+                f"{invoice.due_date:%d %b %Y} and has not been paid yet.\n\n"
+                "Please pay by bank transfer or Airtel Money, quoting the invoice number. The video call for your "
+                "booking opens only once it is paid. If you have already paid, you can ignore this email.\n"
+            ) if invoice.kind == Invoice.Kind.ONE_OFF else (
                 f"Hello,\n\nInvoice {invoice.number} ({ugx(invoice.total)}) was due on "
                 f"{invoice.due_date:%d %b %Y} and has not been paid yet.\n\n"
                 "Please pay by bank transfer, quoting the invoice number. If it is still unpaid "

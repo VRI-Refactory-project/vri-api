@@ -90,7 +90,16 @@ class AdminChangePasswordView(APIView):
 class AdminInstitutionListView(generics.ListAPIView):
     permission_classes = [IsAdminUserPermission]
     serializer_class = AdminInstitutionSerializer
-    queryset = InstitutionProfile.objects.select_related("user").order_by("-created_at")
+
+    def get_queryset(self):
+        from apps.billing.one_off import hidden_institution_ids
+
+        # One-off bookings' organisations have no sign-in: they are listed under Billing, Bookings.
+        return (
+            InstitutionProfile.objects.select_related("user")
+            .exclude(pk__in=hidden_institution_ids())
+            .order_by("-created_at")
+        )
 
 
 @extend_schema(

@@ -27,6 +27,7 @@ address comes from EMAIL_LOGO_URL: the icons sit next to the logo. No emoji are 
 look different in every email app; the icons are Lucide's, the set the web app uses.
 """
 
+import base64
 import json
 import logging
 import urllib.error
@@ -273,7 +274,7 @@ def code_email_html(
     return _shell(inner, preheader or f"Your SignConnect code is {code}")
 
 
-def send_branded_email(subject, text, html, to_email, to_name="", log=None, reply_to=""):
+def send_branded_email(subject, text, html, to_email, to_name="", log=None, reply_to="", attachments=()):
     """Send one system email. Raises if it could not be sent.
 
     With BREVO_API_KEY set (production and staging) it goes out through Brevo's API. Without
@@ -284,7 +285,8 @@ def send_branded_email(subject, text, html, to_email, to_name="", log=None, repl
 
     `log` is the logger for a Brevo failure (default: this module's), so callers keep their own
     log names. The key and the message are never logged. `reply_to`: where replies go (default: the
-    sender), e.g. the staff member who wrote to their administrators.
+    sender), e.g. the staff member who wrote to their administrators. `attachments`: (filename, bytes,
+    mimetype) files sent with the email, e.g. an invoice PDF.
     """
     from django.conf import settings
     from django.core.mail import EmailMultiAlternatives
@@ -297,6 +299,8 @@ def send_branded_email(subject, text, html, to_email, to_name="", log=None, repl
             subject, text, settings.DEFAULT_FROM_EMAIL, [to_email], reply_to=[reply_to] if reply_to else None
         )
         message.attach_alternative(html, "text/html")
+        for name, content, mimetype in attachments:
+            message.attach(name, content, mimetype)
         message.send(fail_silently=False)
         return
 
@@ -317,6 +321,10 @@ def send_branded_email(subject, text, html, to_email, to_name="", log=None, repl
     }
     if reply_to:
         payload["replyTo"] = {"email": reply_to}
+    if attachments:
+        payload["attachment"] = [
+            {"name": name, "content": base64.b64encode(content).decode("ascii")} for name, content, _ in attachments
+        ]
 
     req = urllib.request.Request(
         "https://api.brevo.com/v3/smtp/email",
