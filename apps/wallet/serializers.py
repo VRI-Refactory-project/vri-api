@@ -156,10 +156,7 @@ class WalletSerializer(serializers.Serializer):
     )
     available = serializers.IntegerField()
     pending = serializers.IntegerField(
-        help_text="On its way: waiting top-ups, and earnings that cannot be withdrawn yet."
-    )
-    earning_wait_days = serializers.IntegerField(
-        help_text="Days after a call before an interpreter can withdraw its earning."
+        help_text="On its way: top-ups still waiting for the phone. (Earnings are available at once.)"
     )
     earned = serializers.IntegerField(
         help_text="Everything that has come in and settled, whether or not it was paid out since."

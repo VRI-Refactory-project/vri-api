@@ -32,8 +32,8 @@ def balance(user):
     """What the person can spend now, and what is still on its way in.
 
     Pending money out (a payout waiting for an administrator) is already held back, so it cannot be
-    spent twice. Failed entries never count. An interpreter's session earning is pending until its
-    available_at, and while the institution has not paid for the call yet.
+    spent twice. Failed entries never count. An interpreter's session earning is available as soon as the
+    session ends (available_at is no longer set; it only held back earnings from before 2026-12-14).
     """
     now = timezone.now()
     ready = Q(available_at__isnull=True) | Q(available_at__lte=now)

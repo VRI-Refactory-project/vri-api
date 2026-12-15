@@ -218,9 +218,9 @@ class PrepaidChargeTests(OneOffBase):
         self.assertEqual(charging.usage(booking.institution)["used"], 10)
         prepaid, rest = charge.free_earning_entry, charge.earning_entry
         self.assertEqual((prepaid.amount, prepaid.status), (60 * 300, WalletEntry.Status.COMPLETED))
-        self.assertEqual(prepaid.available_at, charge.ended_at + timedelta(days=14))  # the money is in: 14 days
+        self.assertIsNone(prepaid.available_at)  # paid as soon as the session ends
         self.assertIn("paid in advance", prepaid.description)
-        self.assertEqual((rest.amount, rest.status), (10 * 300, WalletEntry.Status.PENDING))
+        self.assertEqual((rest.amount, rest.status), (10 * 300, WalletEntry.Status.COMPLETED))
 
     def test_a_one_off_account_gets_no_free_trial_calls(self):
         booking = self.paid_booking()
