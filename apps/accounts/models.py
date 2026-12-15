@@ -126,12 +126,13 @@ class RecoveryCode(models.Model):
     - admin_reset: sent to an ADMIN to confirm they want to reset another user's password/PIN
       (for users without an email). `target_user` is the account being reset.
 
-    Only a hash of the code is stored. A code is usable once, for 10 minutes, with 5 wrong tries.
+    Only a hash of the code is stored. A code is usable once, for 3 minutes, with 5 wrong tries.
     """
 
-    # 10 minutes: 60 seconds was too short to switch to the email app and type the code, especially on
-    # a phone. Five wrong tries still lock a code, so guessing one of a million codes stays hopeless.
-    LIFETIME = timedelta(minutes=10)
+    # 3 minutes (10 until 2026-12-15): long enough to switch to the email app and type the code on a phone
+    # (60 seconds was too short), short enough that an old code in an inbox is soon useless. Five wrong tries
+    # still lock a code, so guessing one of a million codes stays hopeless.
+    LIFETIME = timedelta(minutes=3)
     MAX_ATTEMPTS = 5
 
     class Purpose(models.TextChoices):
