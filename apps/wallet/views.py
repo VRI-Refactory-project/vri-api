@@ -255,47 +255,56 @@ class BankAccountView(APIView):
     permission_classes = [IsInterpreter | IsDeafUser]
 
     @extend_schema(
-        tags=TAGS, summary="My bank details for payouts (null if none)", responses={200: BankAccountSerializer}
+        tags=TAGS,
+        summary="My bank details for payouts (null if none)",
+        responses={200: BankAccountSerializer},
     )
     def get(self, request):
         account = BankAccount.objects.filter(user=request.user).first()
         return Response(BankAccountSerializer(account).data if account else None)
 
-    @extend_schema(tags=TAGS, summary="Save my bank details for payouts", request=BankAccountSerializer,
-                   responses={200: BankAccountSerializer})
+    @extend_schema(
+        tags=TAGS,
+        summary="Save my bank details for payouts",
+        request=BankAccountSerializer,
+        responses={200: BankAccountSerializer},
+    )
     def put(self, request):
         serializer = BankAccountSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        account, _ = BankAccount.objects.update_or_create(user=request.user, defaults=serializer.validated_data)
+        account, _ = BankAccount.objects.update_or_create(
+            user=request.user, defaults=serializer.validated_data
+        )
         return Response(BankAccountSerializer(account).data)
 
 
-class FlutterwaveWebhookView(APIView):
-    """Flutterwave tells us a payment changed. We only believe it after asking Flutterwave ourselves."""
+class PesapalIPNView(APIView):
+    """Pesapal says an order changed. The message is not signed, so we ask Pesapal ourselves."""
 
     authentication_classes = []
     permission_classes = [AllowAny]
 
     @extend_schema(exclude=True)
+    def get(self, request):
+        return self._handle(request.query_params)
+
+    @extend_schema(exclude=True)
     def post(self, request):
-        provider = get_provider()
-        if not provider.webhook_is_genuine(request.headers.get("verif-hash")):
-            return Response(status=status.HTTP_401_UNAUTHORIZED)
-        data = request.data.get("data") if isinstance(request.data, dict) else None
-        reference = data.get("tx_ref") if isinstance(data, dict) else None
-        if not reference:
-            return Response(status=status.HTTP_200_OK)
-        if not WalletEntry.objects.filter(reference=reference).exists():
-            return Response(
-                status=status.HTTP_200_OK
-            )  # not ours; stop it being retried
-        try:
-            services.settle_topup(reference, provider.verify(reference))
-        except ProviderError:
-            logger.warning(
-                "Could not verify wallet payment %s; it will be retried.", reference
-            )
-            return Response(
-                status=status.HTTP_502_BAD_GATEWAY
-            )  # so Flutterwave retries
-        return Response(status=status.HTTP_200_OK)
+        data = request.data if hasattr(request.data, "get") else {}
+        return self._handle(data or request.query_params)
+
+    def _handle(self, data):
+        reference = str(data.get("OrderMerchantReference") or "")
+        answer = {
+            "orderNotificationType": data.get("OrderNotificationType", "IPNCHANGE"),
+            "orderTrackingId": data.get("OrderTrackingId", ""),
+            "orderMerchantReference": reference,
+            "status": 200,
+        }
+        if WalletEntry.objects.filter(reference=reference, provider="pesapal").exists():
+            try:
+                services.settle_topup(reference, get_provider().verify(reference))
+            except ProviderError:
+                logger.warning("Could not verify Pesapal payment %s.", reference)
+                answer["status"] = 500
+        return Response(answer)

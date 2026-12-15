@@ -40,7 +40,10 @@ def balance(user):
     totals = user.wallet_entries.aggregate(
         settled=Sum("amount", filter=Q(status=WalletEntry.Status.COMPLETED) & ready),
         not_yet=Sum(
-            "amount", filter=Q(status=WalletEntry.Status.COMPLETED, amount__gt=0, available_at__gt=now)
+            "amount",
+            filter=Q(
+                status=WalletEntry.Status.COMPLETED, amount__gt=0, available_at__gt=now
+            ),
         ),
         held=Sum("amount", filter=Q(status=WalletEntry.Status.PENDING, amount__lt=0)),
         incoming=Sum(
@@ -124,6 +127,7 @@ def start_topup(user, amount, phone, network):
     else:
         entry.provider_ref = charge.provider_ref
         entry.save(update_fields=["provider_ref"])
+        entry.redirect_url = charge.redirect_url  # only for this reply; not stored
     return entry
 
 
@@ -204,7 +208,9 @@ def request_payout(user, amount, phone="", network="", *, bank_details=""):
             phone_number="" if bank_details else phone,
             network="" if bank_details else network,
             bank_details=bank_details,
-            description="Payout to bank account" if bank_details else f"Payout to {network.title()} Mobile Money",
+            description="Payout to bank account"
+            if bank_details
+            else f"Payout to {network.title()} Mobile Money",
         )
 
 
@@ -212,7 +218,16 @@ class PayoutError(Exception):
     """A payout cannot be settled as asked (the message says why)."""
 
 
-def _settle_payout(entry_id, status, reason="", provider_ref="", *, sent_from="", transfer_charge=0, user=None):
+def _settle_payout(
+    entry_id,
+    status,
+    reason="",
+    provider_ref="",
+    *,
+    sent_from="",
+    transfer_charge=0,
+    user=None,
+):
     with transaction.atomic():
         entry = (
             WalletEntry.objects.select_for_update()
@@ -235,7 +250,11 @@ def _settle_payout(entry_id, status, reason="", provider_ref="", *, sent_from=""
             money.payout_sent(entry, sent_from, user)
         where = "bank account" if entry.bank_details else "mobile money"
         sent = -entry.amount - entry.transfer_charge
-        charge = f" (UGX {entry.transfer_charge:,} was charged for sending it)" if entry.transfer_charge else ""
+        charge = (
+            f" (UGX {entry.transfer_charge:,} was charged for sending it)"
+            if entry.transfer_charge
+            else ""
+        )
         create_notification(
             user=entry.user,
             title="Payout sent" if paid else "Payout not sent",
@@ -249,7 +268,9 @@ def _settle_payout(entry_id, status, reason="", provider_ref="", *, sent_from=""
         return entry
 
 
-def complete_payout(entry_id, provider_ref="", *, sent_from="", transfer_charge=0, user=None):
+def complete_payout(
+    entry_id, provider_ref="", *, sent_from="", transfer_charge=0, user=None
+):
     """An administrator has sent the money, from one of SignConnect's accounts (`sent_from`). The transfer
     charge is the person's: they receive the amount less the charge. Raises PayoutError."""
     return _settle_payout(

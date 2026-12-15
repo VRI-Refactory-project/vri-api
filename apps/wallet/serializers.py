@@ -59,32 +59,45 @@ class TopUpRequestSerializer(MoneyRequestSerializer):
 class PayoutRequestSerializer(MoneyRequestSerializer):
     """To mobile money (network and number, as before), or to the person's saved bank account."""
 
-    method = serializers.ChoiceField(choices=("mobile_money", "bank"), default="mobile_money")
+    method = serializers.ChoiceField(
+        choices=("mobile_money", "bank"), default="mobile_money"
+    )
     network = serializers.ChoiceField(choices=NETWORKS, required=False)
 
     def validate(self, attrs):
         if attrs["method"] == "bank":
             account = getattr(self.context["request"].user, "bank_account", None)
             if account is None:
-                raise serializers.ValidationError({"method": ["Add your bank details first."]})
+                raise serializers.ValidationError(
+                    {"method": ["Add your bank details first."]}
+                )
             attrs["bank_details"] = account.summary()
             attrs["phone_number"], attrs["network"] = "", ""
             return attrs
         if not attrs.get("network"):
-            raise serializers.ValidationError({"network": ["Choose the mobile money network."]})
+            raise serializers.ValidationError(
+                {"network": ["Choose the mobile money network."]}
+            )
         return super().validate(attrs)
 
 
 class BankAccountSerializer(serializers.Serializer):
     bank_name = serializers.CharField(max_length=80)
     account_name = serializers.CharField(max_length=120)
-    account_number = serializers.RegexField(r"^[0-9 -]{5,40}$", max_length=40, error_messages={
-        "invalid": "Use the account number's digits only."
-    })
-    branch = serializers.CharField(max_length=80, required=False, allow_blank=True, default="")
+    account_number = serializers.RegexField(
+        r"^[0-9 -]{5,40}$",
+        max_length=40,
+        error_messages={"invalid": "Use the account number's digits only."},
+    )
+    branch = serializers.CharField(
+        max_length=80, required=False, allow_blank=True, default=""
+    )
 
     def validate(self, attrs):
-        return {key: value.strip() if isinstance(value, str) else value for key, value in attrs.items()}
+        return {
+            key: value.strip() if isinstance(value, str) else value
+            for key, value in attrs.items()
+        }
 
 
 class EntrySerializer(serializers.Serializer):
@@ -101,10 +114,18 @@ class EntrySerializer(serializers.Serializer):
     created_at = serializers.DateTimeField()
     completed_at = serializers.DateTimeField(allow_null=True)
     available_at = serializers.DateTimeField(
-        allow_null=True, help_text="A session earning can be withdrawn from then; empty: at once."
+        allow_null=True,
+        help_text="A session earning can be withdrawn from then; empty: at once.",
     )
-    bank_details = serializers.CharField(help_text="A payout to a bank account: where it goes.")
-    transfer_charge = serializers.IntegerField(help_text="A payout: what sending it cost (taken from it).")
+    bank_details = serializers.CharField(
+        help_text="A payout to a bank account: where it goes."
+    )
+    transfer_charge = serializers.IntegerField(
+        help_text="A payout: what sending it cost (taken from it)."
+    )
+    redirect_url = serializers.CharField(
+        help_text="A new top-up: the payment page to open, if any."
+    )
 
 
 def entry_data(entry):
@@ -124,6 +145,7 @@ def entry_data(entry):
         "available_at": entry.available_at,
         "bank_details": entry.bank_details,
         "transfer_charge": entry.transfer_charge,
+        "redirect_url": getattr(entry, "redirect_url", ""),
     }
 
 

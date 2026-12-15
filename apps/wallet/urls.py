@@ -23,9 +23,5 @@ urlpatterns = [
     ),
     path("payouts/", views.PayoutCreateView.as_view(), name="payout-create"),
     path("bank-account/", views.BankAccountView.as_view(), name="bank-account"),
-    path(
-        "webhooks/flutterwave/",
-        views.FlutterwaveWebhookView.as_view(),
-        name="flutterwave-webhook",
-    ),
+    path("webhooks/pesapal/", views.PesapalIPNView.as_view(), name="pesapal-ipn"),
 ]
