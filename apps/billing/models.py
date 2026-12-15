@@ -464,16 +464,17 @@ class MinuteCredit(models.Model):
 class OneOffBooking(models.Model):
     """Card G: an organisation without an account books an interpreter from the landing page.
 
-    Paid first: a SignConnect administrator reviews the request; accepting it gives the organisation a simple
-    institution account (Starter, no free trial calls) and an invoice for the length booked at the Starter
-    rate; once the payment is recorded the session is booked and offered to interpreters. Its minutes are
-    prepaid, so they are never charged again (minutes run over the booked length go on the monthly invoice).
+    The organisation never gets a sign-in. A SignConnect administrator reviews the request; accepting it books the
+    session (offered to interpreters at once) and emails the invoice PDF and the booking's own link
+    (/booking/<access_code>), where they follow the booking and join the call. The call opens only once the invoice
+    is paid. Behind the scenes the organisation is a hidden institution record that nobody can sign in to, because
+    invoices and sessions belong to one. Its minutes are prepaid, so they are never charged again.
     """
 
     class Status(models.TextChoices):
         REQUESTED = "requested", "Waiting for review"
-        ACCEPTED = "accepted", "Invoice sent, waiting for payment"
-        CONFIRMED = "confirmed", "Paid and booked"
+        ACCEPTED = "accepted", "Booked, waiting for payment"
+        CONFIRMED = "confirmed", "Booked and paid"
         DECLINED = "declined", "Declined"
 
     organisation_name = models.CharField(max_length=200)
@@ -496,7 +497,9 @@ class OneOffBooking(models.Model):
     invoice = models.OneToOneField(
         Invoice, on_delete=models.PROTECT, null=True, blank=True, related_name="one_off_booking"
     )
-    # The booked session's blocks (at most 2 hours each), once it is paid.
+    # The secret in the organisation's link to the booking (no sign-in): set when it is accepted.
+    access_code = models.CharField(max_length=64, unique=True, null=True, blank=True, editable=False)
+    # The booked session's blocks (at most 2 hours each), made when it is accepted.
     sessions = models.ManyToManyField("interpreters.ScheduledSession", blank=True, related_name="one_off_bookings")
     reviewed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"

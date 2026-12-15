@@ -350,8 +350,13 @@ class AdminUserListView(APIView):
         },
     )
     def get(self, request):
+        from apps.billing.one_off import hidden_institution_ids
+
         params = request.query_params
-        users = with_verification_status(User.objects.all())
+        # One-off bookings' organisations have no sign-in: they are listed under Billing, Bookings.
+        users = with_verification_status(
+            User.objects.exclude(institution_profile__in=hidden_institution_ids())
+        )
 
         search = params.get("search", "").strip()
         if search:

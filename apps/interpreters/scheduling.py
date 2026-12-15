@@ -350,6 +350,10 @@ def _confirm(session, profile, now):
         ]
     )
     _withdraw_open_offers(session, keep=profile)
+    from apps.billing import one_off
+
+    # An organisation's one-off booking has no app to notify: it is told by email.
+    transaction.on_commit(lambda: one_off.interpreter_confirmed(session))
     create_notification(
         user=session.deaf_user,
         title="Your interpreter is confirmed",
@@ -498,6 +502,12 @@ def start_call(session_id, user, *, now=None):
             raise BookingNotAvailable("This session has no interpreter confirmed yet.")
         if session.no_show:
             raise BookingNotAvailable("This session was missed.")
+        from apps.billing import one_off
+
+        if not one_off.call_may_open(session):  # an organisation's one-off booking: paid first
+            raise BookingNotAvailable(
+                "The call opens once the organisation's invoice is paid."
+            )
         if now < session.starts_at - JOIN_EARLY:
             raise BookingNotAvailable(
                 f"The call opens 10 minutes before the start, at {(session.starts_at - JOIN_EARLY).strftime('%H:%M')}."
@@ -895,6 +905,13 @@ def send_due_reminders(*, now=None):
                     sent += 1
                 if name == "soon":
                     sent += _remind_to_top_up(session)
+                if name == "day" and (session.block_number or 1) == 1:
+                    from apps.billing import one_off
+
+                    # One email per one-off booking, with its first block's reminder.
+                    transaction.on_commit(
+                        lambda s=session: one_off.remind_day_before(s)
+                    )
             if done != session.reminders_sent:
                 session.reminders_sent = done
                 session.save(update_fields=["reminders_sent", "updated_at"])

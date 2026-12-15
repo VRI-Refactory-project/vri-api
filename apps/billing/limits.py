@@ -331,7 +331,7 @@ def alert_long_overdue(now=None):
     for invoice in Invoice.objects.filter(
         status=Invoice.Status.OVERDUE,
         due_date__lt=today - timedelta(days=settings.BILLING_OVERDUE_GRACE_DAYS),
-    ).select_related("institution"):
+    ).exclude(kind=Invoice.Kind.ONE_OFF).select_related("institution"):  # nothing to pause: no sign-in
         institution = invoice.institution
         if not _once(institution, BillingAlert.Kind.OVERDUE_LIMIT, invoice.number):
             continue

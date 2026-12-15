@@ -6,6 +6,8 @@ urlpatterns = [
     # Card G: the landing page's "Book an interpreter" form (no sign-in)
     path("one-off/", one_off_views.OneOffRequestView.as_view(), name="billing-one-off-request"),
     path("one-off/rate/", one_off_views.OneOffRateView.as_view(), name="billing-one-off-rate"),
+    path("one-off/booking/<str:code>/", one_off_views.OneOffLinkView.as_view(), name="billing-one-off-link"),
+    path("one-off/booking/<str:code>/join/", one_off_views.OneOffJoinView.as_view(), name="billing-one-off-join"),
     path("admin/one-off/", one_off_views.AdminOneOffListView.as_view(), name="billing-admin-one-off"),
     path(
         "admin/one-off/<int:pk>/accept/",
