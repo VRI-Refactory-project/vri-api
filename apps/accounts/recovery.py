@@ -189,7 +189,7 @@ def first_name(user):
 
 
 def expiry_text(seconds):
-    """"This code expires in 10 minutes and works once." (or seconds, for a lifetime under a minute)."""
+    """"This code expires in 3 minutes and works once." (or seconds, for a lifetime under a minute)."""
     if seconds >= 60 and seconds % 60 == 0:
         minutes = seconds // 60
         span = f"{minutes} minute{'' if minutes == 1 else 's'}"

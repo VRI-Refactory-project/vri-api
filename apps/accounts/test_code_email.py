@@ -85,11 +85,12 @@ class BrevoSendingTests(SimpleTestCase):
 
 
 class CodeLifetimeTests(SimpleTestCase):
-    def test_codes_last_at_most_10_minutes(self):
-        """Long enough to switch to the email app and type the code; still short-lived."""
-        self.assertLessEqual(RecoveryCode.LIFETIME.total_seconds(), 10 * 60)
+    def test_codes_last_3_minutes(self):
+        """Long enough to switch to the email app and type the code; soon useless if left in an inbox.
+        The web app's countdown (VerifyEmailModal, CODE_LIFETIME_SECONDS) must match."""
+        self.assertEqual(RecoveryCode.LIFETIME.total_seconds(), 3 * 60)
 
     def test_the_email_says_how_long_in_minutes(self):
-        self.assertEqual(recovery.expiry_text(600), "This code expires in 10 minutes and works once.")
+        self.assertEqual(recovery.expiry_text(180), "This code expires in 3 minutes and works once.")
         self.assertEqual(recovery.expiry_text(60), "This code expires in 1 minute and works once.")
         self.assertEqual(recovery.expiry_text(45), "This code expires in 45 seconds and works once.")
