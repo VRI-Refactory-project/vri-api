@@ -27,6 +27,11 @@ urlpatterns = [
         views.InterpreterPublicProfileView.as_view(),
         name="dashboard-deaf-interpreter-profile",
     ),
+    path(
+        "deaf/recent-sessions/",
+        views.DeafRecentSessionsView.as_view(),
+        name="dashboard-deaf-recent-sessions",
+    ),
     path("admin/", views.AdminDashboardView.as_view(), name="dashboard-admin"),
     path(
         "admin/logout/", views.AdminLogoutView.as_view(), name="dashboard-admin-logout"
