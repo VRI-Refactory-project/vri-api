@@ -314,7 +314,18 @@ class AvailableInterpretersTests(TestCase):
         row = self.client.get(self.URL).json()[0]
 
         self.assertEqual(
-            set(row), {"id", "name", "sign_languages", "specialisation", "photo_url"}
+            set(row),
+            {
+                "id",
+                "name",
+                "sign_languages",
+                "specialisation",
+                "specialisations",
+                "photo_url",
+                "rating",
+                "ratings_count",
+                "completed_calls",
+            },
         )
 
     def test_empty_when_nobody_is_available(self):
@@ -364,7 +375,11 @@ class InterpreterPublicProfileTests(TestCase):
                 "name",
                 "sign_languages",
                 "specialisation",
+                "specialisations",
                 "photo_url",
+                "rating",
+                "ratings_count",
+                "completed_calls",
                 "available_now",
             },
         )

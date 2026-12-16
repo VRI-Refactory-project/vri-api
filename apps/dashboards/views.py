@@ -986,6 +986,7 @@ from apps.interpreters.models import (
 from apps.interpreters.services import get_eligible_interpreters
 from apps.notifications.models import Notification
 from apps.realtime.models import SessionFlag, VideoSession
+from apps.realtime.ratings import deaf_completed_session_feedback
 from apps.service_requests.models import ServiceRequest
 from apps.users.photos import photo_path
 
@@ -995,6 +996,7 @@ User = get_user_model()
 
 RECENT_SIGN_INS = 10
 AVAILABLE_INTERPRETERS_LIMIT = 12
+RECENT_SESSIONS_LIMIT = 3
 
 DeafDashboardSerializer = inline_serializer(
     "DeafDashboard",
@@ -1113,15 +1115,52 @@ class DeafDashboardView(APIView):
         )
 
 
-def interpreter_card(profile):
-    """The public details of an interpreter that a Deaf user may see. No email or phone number."""
+def interpreter_stats(profile_ids):
+    """Each interpreter's rating from Deaf users and their completed calls, in two queries.
+
+    Ratings count only feedback a Deaf requester gave their own completed call with that interpreter
+    (the same rule as the interpreter's own feedback page).
+    """
+    ratings = {
+        row["interpreter_id"]: row
+        for row in deaf_completed_session_feedback()
+        .filter(interpreter_id__in=profile_ids)
+        .values("interpreter_id")
+        .annotate(average=Avg("rating"), count=Count("id"))
+    }
+    calls = dict(
+        ServiceRequest.objects.filter(
+            interpreter_id__in=profile_ids, status=ServiceRequest.Status.COMPLETED
+        )
+        .values("interpreter_id")
+        .annotate(n=Count("id"))
+        .values_list("interpreter_id", "n")
+    )
+    return {
+        pk: {
+            "rating": round(float(ratings[pk]["average"]), 1) if pk in ratings else None,
+            "ratings_count": ratings[pk]["count"] if pk in ratings else 0,
+            "completed_calls": calls.get(pk, 0),
+        }
+        for pk in profile_ids
+    }
+
+
+def interpreter_card(profile, stats):
+    """The public details of an interpreter that a Deaf user may see. No email or phone number.
+
+    `stats` is this interpreter's entry from interpreter_stats.
+    """
     specialisation = ", ".join(profile.specialisation_labels())
     return {
         "id": profile.pk,
         "name": profile.user.full_name,
         "sign_languages": profile.sign_languages,
         "specialisation": specialisation,
+        # The codes, for the dashboard's filter chips (MEDICAL, LEGAL, EDUCATION, ...).
+        "specialisations": profile.all_specialisations(),
         "photo_url": photo_path(profile.user),
+        **stats,
     }
 
 
@@ -1130,7 +1169,11 @@ AVAILABLE_INTERPRETER_FIELDS = {
     "name": serializers.CharField(),
     "sign_languages": serializers.ListField(child=serializers.CharField()),
     "specialisation": serializers.CharField(),
+    "specialisations": serializers.ListField(child=serializers.CharField()),
     "photo_url": serializers.CharField(allow_null=True),
+    "rating": serializers.FloatField(allow_null=True, help_text="Average of Deaf users' ratings, 1 to 5."),
+    "ratings_count": serializers.IntegerField(),
+    "completed_calls": serializers.IntegerField(),
 }
 AvailableInterpreterListSerializer = inline_serializer(
     "AvailableInterpreter", AVAILABLE_INTERPRETER_FIELDS, many=True
@@ -1162,7 +1205,11 @@ class AvailableInterpretersView(APIView):
             .defer("user__photo__image")
             .order_by("user__full_name")[:AVAILABLE_INTERPRETERS_LIMIT]
         )
-        return Response([interpreter_card(profile) for profile in profiles])
+        profiles = list(profiles)
+        stats = interpreter_stats([profile.pk for profile in profiles])
+        return Response(
+            [interpreter_card(profile, stats[profile.pk]) for profile in profiles]
+        )
 
 
 class InterpreterPublicProfileView(APIView):
@@ -1187,11 +1234,70 @@ class InterpreterPublicProfileView(APIView):
             verification_status=VerificationStatus.APPROVED,
             user__is_active=True,
         )
-        data = interpreter_card(profile)
+        data = interpreter_card(profile, interpreter_stats([profile.pk])[profile.pk])
         data["available_now"] = (
             get_eligible_interpreters().filter(pk=profile.pk).exists()
         )
         return Response(data)
+
+
+RECENT_SESSION_FIELDS = {
+    "id": serializers.IntegerField(),
+    "interpreter_id": serializers.IntegerField(),
+    "interpreter_name": serializers.CharField(),
+    "interpreter_photo_url": serializers.CharField(allow_null=True),
+    "date": serializers.DateField(),
+    "minutes": serializers.IntegerField(allow_null=True),
+    "cost": serializers.IntegerField(allow_null=True, help_text="Whole UGX; 0 for a free trial call."),
+    "session_type": serializers.CharField(help_text="GENERAL, MEDICAL, LEGAL or OTHER."),
+}
+
+
+class DeafRecentSessionsView(APIView):
+    """A Deaf user's last few completed calls, for "Recent Sessions & Quick Rebook" on the dashboard.
+
+    Only the signed-in person's own calls; the cost is what the call was charged (none if it has no charge yet).
+    """
+
+    permission_classes = [IsDeafUser]
+
+    @extend_schema(
+        tags=["Dashboards"],
+        summary="My recent completed sessions",
+        responses={
+            200: inline_serializer("DeafRecentSession", RECENT_SESSION_FIELDS, many=True)
+        },
+    )
+    def get(self, request):
+        requests = (
+            ServiceRequest.objects.filter(
+                requester=request.user,
+                status=ServiceRequest.Status.COMPLETED,
+                interpreter__isnull=False,
+            )
+            .select_related("interpreter__user__photo", "charge")
+            .defer("interpreter__user__photo__image")
+            .order_by(F("ended_at").desc(nulls_last=True), "-created_at")[
+                :RECENT_SESSIONS_LIMIT
+            ]
+        )
+        rows = []
+        for item in requests:
+            charge = getattr(item, "charge", None)
+            interpreter = item.interpreter
+            rows.append(
+                {
+                    "id": item.pk,
+                    "interpreter_id": interpreter.pk,
+                    "interpreter_name": interpreter.user.full_name,
+                    "interpreter_photo_url": photo_path(interpreter.user),
+                    "date": timezone.localdate(item.ended_at or item.created_at),
+                    "minutes": charge.minutes if charge else None,
+                    "cost": charge.amount_due if charge else None,
+                    "session_type": item.specialisation_required,
+                }
+            )
+        return Response(rows)
 
 
 def get_interpreter_availability():
